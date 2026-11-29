@@ -162,6 +162,18 @@ class ImageTargetEntryTests(unittest.TestCase):
         entry.run_target_stream(invocation or image_invocation(self.fixture), reader, sink)
         return reader, sink
 
+    def test_recovery_invocation_keeps_the_success_receipt(self):
+        frame = image_frame(self.fixture.raw)
+        _, baseline = self.run_frame(frame, image_invocation(self.fixture, executor=image_fixtures.FakeExecutor()))
+        self.fixture.write_gate("blocked")
+        events = []
+        recovery = image_fixtures.RecoveryHookTests.Recovery(events)
+        _, actual = self.run_frame(frame, image_invocation(
+            self.fixture, executor=image_fixtures.FakeExecutor(), recovery=recovery))
+        self.assertEqual(actual.receipt(), baseline.receipt())
+        self.assertEqual([item if isinstance(item, str) else item[0] for item in events],
+                         ["admit", "before_activate", "verified"])
+
     def test_golden_frame_runs_real_image_sdk_and_receipt_binds_observed_result(self):
         frame = image_frame(self.fixture.raw)
         self.assertEqual(frame[:18], b"PTARGET1\x01\x01" + struct.pack("!II", len(self.fixture.raw), 0))

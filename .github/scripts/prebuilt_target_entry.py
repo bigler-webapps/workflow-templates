@@ -61,6 +61,7 @@ class Invocation:
     clock: Callable[[], float] = time.monotonic
     timeout_seconds: float = MAX_EXECUTION_SECONDS
     enabled: bool = False
+    recovery: object | None = None
 
 
 def _now(clock: Callable[[], float], *, previous: float | None = None) -> float:
@@ -341,7 +342,8 @@ def run_target_stream(invocation: Invocation, source: BinaryIO, sink: BinaryIO) 
                 manifest, expected_identity=inv.expected_identity,
                 expected_image_namespace=inv.image_namespace,
                 resolve_pushed_image=inv.resolve_pushed_image,
-                target=inv.target, executor=inv.executor, clock=inv.clock, deadline=deadline)
+                target=inv.target, executor=inv.executor, clock=inv.clock, deadline=deadline,
+                recovery=inv.recovery)
         else:
             result = static_target.execute_static_deployment(
                 manifest, expected_identity=inv.expected_identity,

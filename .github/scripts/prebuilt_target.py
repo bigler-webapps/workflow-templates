@@ -365,7 +365,7 @@ def _gate_state_file(project: str) -> Path:
     return _GATE_STATE_ROOT / "gates" / project / "gate"
 
 
-def _require_gate_state(project: str) -> None:
+def _require_gate_state(project: str, recovery: object | None = None) -> bool:
     """The project's gate state file exists and reads `open`; this API never writes it.
 
     The format is stack_recovery's (`read_startup_gate` / `_write_startup_gate`): a first line that is the state (`open` or `blocked`),
@@ -397,7 +397,14 @@ def _require_gate_state(project: str) -> None:
     except BaseException:  # an absent directory, a symlink anywhere on the path, an unreadable or malformed file: one fixed code
         _fail("startup_gate_missing")
     if state == "blocked":
-        _fail("startup_gate_blocked")
+        try:
+            admitted = recovery is not None and recovery.admit() is True
+        except BaseException:
+            admitted = False
+        if not admitted:
+            _fail("startup_gate_blocked")
+        return True
+    return False
 
 
 def _gate_script(argv: list[str]) -> str:
@@ -866,6 +873,7 @@ def execute_image_deployment(
     executor: _Executor | None = None,
     clock: Callable[[], float] = time.monotonic,
     deadline: float | None = None,
+    recovery: object | None = None,
 ) -> DeploymentResult:
     """Validate, pull and activate one immutable image using target Docker.
 
@@ -948,6 +956,7 @@ def execute_image_deployment(
     output_identity = None
     configuration_lock = None
     activation_attempted = False
+    recovery_started = False
     failure: PrebuiltTargetError | None = None
     deployment_result: DeploymentResult | None = None
     try:
@@ -1038,7 +1047,8 @@ def execute_image_deployment(
             finally:
                 os.close(output_fd)
 
-        _require_gate_state(target.project_name)
+        recovery_admitted = _require_gate_state(
+            target.project_name, recovery if target.environment == "staging" else None)
         run(command_prefix + ("pull",))
 
         def image_command(reference: str) -> tuple[list[str], list[str]]:
@@ -1071,6 +1081,9 @@ def execute_image_deployment(
                 _fail("compose_configuration_not_reusable")
         # A failed or interrupted up can already have created some containers.
         # Keep both generations until a later complete deployment replaces them.
+        if recovery_admitted:
+            recovery_started = True
+            recovery.before_activate()
         activation_attempted = True
         try:
             run(command_prefix + ("up", "--detach", "--no-build", "--pull", "never",
@@ -1147,6 +1160,20 @@ def execute_image_deployment(
             _fail("container_inventory_mismatch")
         if _now(clock) >= whole_deadline:
             _fail("deadline_exceeded")
+        if recovery_admitted:
+            try:
+                recovery.verified({
+                    "project_name": target.project_name,
+                    "source_repository": expected_identity.repository,
+                    "source_sha": expected_identity.sha,
+                    "run_id": expected_identity.run_id,
+                    "attempt": expected_identity.attempt,
+                    "image_digest": image.rsplit("@", 1)[1],
+                    "services": sorted(expected_services),
+                    "one_shot_services": sorted(one_shot),
+                })
+            except BaseException:
+                _fail("recovery_completion_failed")
         _discard_older_configurations(older_configurations)
         deployment_result = DeploymentResult(
             image=image, project_name=target.project_name, environment=target.environment,
@@ -1172,13 +1199,27 @@ def execute_image_deployment(
                         _fail("cleanup_identity_changed")
                     shutil.rmtree(output_dir)
         except PrebuiltTargetError as exc:
-            failure = exc
+            if failure is None or not recovery_started:
+                failure = exc
         except BaseException:
-            failure = PrebuiltTargetError("cleanup_failed")
+            if failure is None or not recovery_started:
+                failure = PrebuiltTargetError("cleanup_failed")
         finally:
             if configuration_lock is not None:
-                os.close(configuration_lock)
+                if not recovery_started:
+                    os.close(configuration_lock)
+                else:
+                    try:
+                        os.close(configuration_lock)
+                    except BaseException:
+                        if failure is None:
+                            failure = PrebuiltTargetError("cleanup_failed")
     if failure is not None:
+        if recovery_started:
+            try:
+                recovery.failed()
+            except BaseException:
+                pass
         raise PrebuiltTargetError(failure.code) from None
     if deployment_result is None:
         _fail("execution_failed")

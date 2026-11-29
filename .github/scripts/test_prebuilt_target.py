@@ -198,6 +198,205 @@ class TargetFixture(unittest.TestCase):
         return configuration
 
 
+class RecoveryHookTests(TargetFixture):
+    class Recovery:
+        def __init__(self, events, answer=True, *, verify_raises=False, failed_raises=False):
+            self.events, self.answer = events, answer
+            self.verify_raises, self.failed_raises = verify_raises, failed_raises
+
+        def admit(self):
+            self.events.append("admit")
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+        def before_activate(self):
+            self.events.append("before_activate")
+
+        def verified(self, evidence):
+            self.events.append(("verified", evidence))
+            if self.verify_raises:
+                raise RuntimeError("verify")
+
+        def failed(self):
+            self.events.append("failed")
+            if self.failed_raises:
+                raise RuntimeError("failed")
+
+    def test_recovery_admitted_order_and_evidence(self):
+        self.write_gate("blocked")
+        events = []
+        recovery = self.Recovery(events)
+        executor = FakeExecutor(hook=lambda argv: events.append("up" if "up" in argv else
+                                "inventory" if argv[3] == "ps" else "command"))
+        result = self.execute(executor=executor, recovery=recovery)
+        self.assertEqual(events.count("admit"), 1)
+        self.assertLess(events.index("admit"), events.index("before_activate"))
+        self.assertLess(events.index("before_activate"), events.index("up"))
+        verified_index = next(i for i, event in enumerate(events)
+                              if isinstance(event, tuple) and event[0] == "verified")
+        command_events = ["up" if "up" in call[0] else
+                          "inventory" if call[0][3] == "ps" else "command"
+                          for call in executor.calls]
+        command_positions = [i for i, event in enumerate(events)
+                             if isinstance(event, str) and event in ("up", "inventory", "command")]
+        self.assertEqual([events[i] for i in command_positions], command_events)
+        inspections = [i for i, call in enumerate(executor.calls)
+                       if "inspect" in call[0] and "image" not in call[0]]
+        health = [i for i, call in enumerate(executor.calls)
+                  if "ps" in call[0] and "--format" in call[0]]
+        inventory = [i for i, call in enumerate(executor.calls) if call[0][3] == "ps"]
+        self.assertEqual(len(inspections), 3)
+        self.assertTrue(health)
+        self.assertEqual(len(inventory), 1)
+        for index in inspections + health + inventory:
+            self.assertLess(command_positions[index], verified_index)
+        self.assertEqual(events[-1], ("verified", {
+            "project_name": "sample", "source_repository": IDENTITY.repository,
+            "source_sha": IDENTITY.sha, "run_id": IDENTITY.run_id, "attempt": IDENTITY.attempt,
+            "image_digest": DIGEST, "services": ["db", "web", "worker"],
+            "one_shot_services": [],
+        }))
+        self.assertEqual((result.image, result.services, result.migrated), (IMAGE, ("db", "web", "worker"), True))
+        self.assertTrue(any("pull" in call[0] for call in executor.calls))
+
+    def test_production_blocked_never_asks_recovery(self):
+        self.write_gate("blocked")
+        events = []
+        identity = replace(IDENTITY, ref="refs/heads/main")
+        raw = rm.produce_image_manifest(
+            identity, expected_namespace=NAMESPACE, pushed_tag=rm.release_image_tag(identity),
+            resolve_pushed_image=registry_read)
+        executor = FakeExecutor()
+        with self.assertRaises(pt.PrebuiltTargetError) as raised:
+            self.execute(raw_manifest=raw, expected_identity=identity,
+                         target=replace(self.target, environment="production"),
+                         executor=executor, recovery=self.Recovery(events))
+        self.assertEqual(raised.exception.code, "startup_gate_blocked")
+        self.assertEqual(events, [])
+        self.assertFalse(any("pull" in call[0] or "up" in call[0] for call in executor.calls))
+
+    def test_before_activate_exception_notifies_failure_without_up(self):
+        self.write_gate("blocked")
+        events = []
+        recovery = self.Recovery(events)
+        def fail_before_activate():
+            events.append("before_activate")
+            raise RuntimeError("activation")
+        recovery.before_activate = fail_before_activate
+        executor = FakeExecutor()
+        with self.assertRaises(pt.PrebuiltTargetError) as raised:
+            self.execute(executor=executor, recovery=recovery)
+        # Unexpected exceptions map to execution_failed in the SDK.
+        self.assertEqual(raised.exception.code, "execution_failed")
+        self.assertEqual(events, ["admit", "before_activate", "failed"])
+        self.assertFalse(any("up" in call[0] for call in executor.calls))
+
+    def test_lock_close_failure_preserves_recovery_failure(self):
+        self.write_gate("blocked")
+        events = []
+        executor = FakeExecutor(inspect=lambda s: (IMAGE if s != "db" else SIDECAR,
+            "running", False, "unhealthy", "sample", s))
+        real_open, real_close = os.open, os.close
+        lock_fd, directory_fd = -101, -102
+        def fake_open(path, flags, *args, **kwargs):
+            if Path(path).parent == self.tmp and Path(path).is_dir():
+                return directory_fd
+            return real_open(path, flags, *args, **kwargs)
+        def fake_close(fd):
+            if fd == lock_fd:
+                raise OSError("lock close")
+            if fd != directory_fd:
+                return real_close(fd)
+        with patch.object(pt, "_lock_configurations", return_value=lock_fd), \
+             patch.object(os, "O_DIRECTORY", 0, create=True), \
+             patch.object(os, "O_NOFOLLOW", 0, create=True), \
+             patch.object(os, "open", side_effect=fake_open), \
+             patch.object(os, "close", side_effect=fake_close), \
+             patch.object(os, "fsync"):
+            with self.assertRaises(pt.PrebuiltTargetError) as raised:
+                self.execute(executor=executor, recovery=self.Recovery(events))
+        self.assertEqual(raised.exception.code, "container_unhealthy")
+        self.assertEqual(events, ["admit", "before_activate", "failed"])
+
+    def test_recovery_evidence_includes_sorted_exited_one_shot_services(self):
+        self.write_gate("blocked")
+        events = []
+        rows = [
+            {"ID": char * 64, "Name": f"sample-{service}-1", "Project": "sample",
+             "Service": service, "State": "running" if service == "db" else "exited",
+             "Health": "healthy" if service == "db" else "", "ExitCode": 0}
+            for char, service in (("a", "web"), ("c", "worker"), ("d", "db"))
+        ]
+        executor = FakeExecutor(ps=rows, inspect=lambda service: (
+            SIDECAR if service == "db" else IMAGE,
+            "running" if service == "db" else "exited", False,
+            "healthy" if service == "db" else None, "sample", service))
+        self.execute(executor=executor, recovery=self.Recovery(events),
+                     target=replace(self.target, migrate_service=None, one_shot_services=("worker", "web")))
+        self.assertEqual(events[-1][0], "verified")
+        self.assertEqual(events[-1][1]["one_shot_services"], ["web", "worker"])
+
+    def test_pre_activation_failures_do_not_notify_recovery_failure(self):
+        self.write_gate("blocked")
+        for stage, fail_at, expected_events in (
+            ("render", lambda argv: "config" in argv, []),
+            ("pull", lambda argv: "pull" in argv, ["admit"]),
+        ):
+            with self.subTest(stage=stage):
+                events = []
+                with self.assertRaises(pt.PrebuiltTargetError) as raised:
+                    self.execute(executor=FakeExecutor(fail_at=fail_at), recovery=self.Recovery(events))
+                self.assertEqual(raised.exception.code, "command_failed")
+                self.assertEqual(events, expected_events)
+
+    def test_recovery_refused_or_missing(self):
+        self.write_gate("blocked")
+        for answer in ("absent", None, False, 1, "yes", RuntimeError("admit")):
+            with self.subTest(answer=answer):
+                events = []
+                recovery = None if answer == "absent" else self.Recovery(events, answer)
+                executor = FakeExecutor()
+                with self.assertRaises(pt.PrebuiltTargetError) as raised:
+                    self.execute(executor=executor, recovery=recovery)
+                self.assertEqual(raised.exception.code, "startup_gate_blocked")
+                self.assertEqual(events, [] if recovery is None else ["admit"])
+                self.assertFalse(any("pull" in call[0] or "up" in call[0] for call in executor.calls))
+
+    def test_recovery_failure_preserves_health_code(self):
+        self.write_gate("blocked")
+        for failed_raises in (False, True):
+            with self.subTest(failed_raises=failed_raises):
+                events = []
+                recovery = self.Recovery(events, failed_raises=failed_raises)
+                executor = FakeExecutor(inspect=lambda s: (IMAGE if s != "db" else SIDECAR,
+                    "running", False, "unhealthy", "sample", s))
+                with self.assertRaises(pt.PrebuiltTargetError) as raised:
+                    self.execute(executor=executor, recovery=recovery)
+                self.assertEqual(raised.exception.code, "container_unhealthy")
+                self.assertEqual(events, ["admit", "before_activate", "failed"])
+
+    def test_recovery_verified_exception_fails_deployment(self):
+        self.write_gate("blocked")
+        events = []
+        with self.assertRaises(pt.PrebuiltTargetError) as raised:
+            self.execute(executor=FakeExecutor(), recovery=self.Recovery(events, verify_raises=True))
+        self.assertEqual(raised.exception.code, "recovery_completion_failed")
+        self.assertEqual([event if isinstance(event, str) else event[0] for event in events],
+                         ["admit", "before_activate", "verified", "failed"])
+
+    def test_recovery_open_and_malformed_gates_are_inert(self):
+        events = []
+        recovery = self.Recovery(events)
+        self.execute(executor=FakeExecutor(), recovery=recovery)
+        self.assertEqual(events, [])
+        self.write_gate(raw=b"invalid")
+        with self.assertRaises(pt.PrebuiltTargetError) as raised:
+            self.execute(executor=FakeExecutor(), recovery=recovery)
+        self.assertEqual(raised.exception.code, "startup_gate_missing")
+        self.assertEqual(events, [])
+
+
 class PrebuiltTargetTests(TargetFixture):
     def test_falsey_explicit_executor_does_not_select_real_default(self):
         class Falsey(FakeExecutor):
