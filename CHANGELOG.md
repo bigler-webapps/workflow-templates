@@ -12,6 +12,12 @@ tag, not `@main`. The current stable tag is documented below.
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-11-29
+
+### Added
+
+The prebuilt image deploy accepts an optional `recovery` object on `Invocation`. For a staging target whose startup gate is blocked, the object decides admission before `pull`, is told before `up`, and judges the new release after the health and inventory checks (`verified`) or on failure (`failed`). Without the object, a blocked gate still refuses every deploy as before; production targets never use it (WFT-INF-2, WM-INF-178).
+
 ## [2.19.1] - 2026-11-27
 
 ### Fixed
