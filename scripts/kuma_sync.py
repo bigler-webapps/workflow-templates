@@ -927,6 +927,19 @@ def monitors_from_project_yaml(project_yaml_path):
     return specs
 
 
+def _add_monitor(session, name, kwargs):
+    if kwargs["type"] != "json-query":
+        return session.call(f"add_monitor({name})", "add_monitor", **kwargs)
+
+    add_kwargs = dict(kwargs)
+    operator = add_kwargs.pop("jsonPathOperator")
+    response = session.call(f"add_monitor({name})", "add_monitor", **add_kwargs)
+    if not isinstance(response, dict) or response.get("monitorID") is None:
+        raise ValueError(f"add_monitor({name}) did not return a monitorID")
+    session.call(f"edit_monitor({name})", "edit_monitor", response["monitorID"],
+                 jsonPathOperator=operator)
+
+
 def sync_monitors(api, config_path=None, project_yaml_path=None, prune=False,
                    notifications_config_path=None):
     """Sync monitors. Source is either a monitor.yml or a project.yaml.
@@ -1008,7 +1021,7 @@ def sync_monitors(api, config_path=None, project_yaml_path=None, prune=False,
             else:
                 print(f"✓ unchanged: {name}")
         else:
-            session.call(f"add_monitor({name})", "add_monitor", **kwargs)
+            _add_monitor(session, name, kwargs)
             print(f"➕ created monitor: {name}")
 
     if prune:
@@ -1159,7 +1172,7 @@ def sync_monitors_multi(project_yaml_paths, prune=False, notifications_config_pa
                             else:
                                 print(f"✓ unchanged: {name}")
                         else:
-                            session.call(f"add_monitor({name})", "add_monitor", **kwargs)
+                            _add_monitor(session, name, kwargs)
                             print(f"➕ created monitor: {name}")
                         break
                     except BudgetExceeded:

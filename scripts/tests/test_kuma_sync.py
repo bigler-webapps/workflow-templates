@@ -803,13 +803,14 @@ class RecordingApi:
         pass
 
 
+@pytest.mark.parametrize("multi", [False, True])
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("json_path,operator,expected_value", [
     ("$.status", "==", "ok"),
     ("$.reason", "!=", "WM_JOB_HEALTHY"),
 ])
 def test_json_query_project_declaration_reaches_client(
-        tmp_path, existing, json_path, operator, expected_value):
+        tmp_path, monkeypatch, multi, existing, json_path, operator, expected_value):
     project = tmp_path / "project.yaml"
     project.write_text(
         "project_name: app\nmonitoring:\n  skip_auto: true\n  extra:\n"
@@ -827,18 +828,68 @@ def test_json_query_project_declaration_reaches_client(
         def get_monitors(self):
             return [{"name": "job-status", "id": 42}] if existing else []
 
+        def add_monitor(self, **kwargs):
+            if "jsonPathOperator" in kwargs:
+                raise TypeError("unexpected keyword argument 'jsonPathOperator'")
+            self.added.append(kwargs)
+            return {"monitorID": 17}
+
         def edit_monitor(self, monitor_id, **kwargs):
             self.edited.append((monitor_id, kwargs))
 
     api = Api()
-    kuma_sync.sync_monitors(api, project_yaml_path=project,
-                            notifications_config_path=str(tmp_path / "missing.yml"))
-    kwargs = api.edited[0][1] if existing else api.added[0]
-    assert (kwargs["jsonPath"], kwargs["jsonPathOperator"], kwargs["expectedValue"]) == (
-        json_path, operator, expected_value
-    )
+    if multi:
+        monkeypatch.setattr(kuma_sync, "_login", lambda: api)
+        monkeypatch.setenv("KUMA_SYNC_BUDGET_SECONDS", "0")
+        kuma_sync.sync_monitors_multi([str(project)],
+                                      notifications_config_path=str(tmp_path / "missing.yml"))
+    else:
+        kuma_sync.sync_monitors(api, project_yaml_path=project,
+                                notifications_config_path=str(tmp_path / "missing.yml"))
     if existing:
-        assert api.edited[0][0] == 42
+        assert api.added == []
+        assert len(api.edited) == 1
+        monitor_id, kwargs = api.edited[0]
+        assert monitor_id == 42
+        assert kwargs["jsonPathOperator"] == operator
+    else:
+        assert len(api.added) == 1
+        kwargs = api.added[0]
+        assert "jsonPathOperator" not in kwargs
+        assert api.edited == [(17, {"jsonPathOperator": operator})]
+    assert (kwargs["jsonPath"], kwargs["expectedValue"]) == (json_path, expected_value)
+
+
+@pytest.mark.parametrize("response", [None, {}])
+def test_json_query_add_requires_monitor_id(response):
+    class Api:
+        def add_monitor(self, **kwargs):
+            return response
+
+    with pytest.raises(ValueError, match="job-status.*monitorID"):
+        kuma_sync._add_monitor(kuma_sync.Session(Api()), "job-status", {
+            "type": "json-query", "jsonPathOperator": "==",
+        })
+
+
+@pytest.mark.parametrize("monitor_type,extra", [
+    ("http", {"accepted_statuscodes": ["200"]}),
+    ("keyword", {"keyword": "healthy"}),
+])
+def test_non_json_add_preserves_kwargs(monitor_type, extra):
+    class Api(RecordingApi):
+        def edit_monitor(self, *args, **kwargs):
+            raise AssertionError("unexpected edit")
+
+    api = Api([])
+    kwargs = kuma_sync._build_monitor_kwargs({
+        "name": "legacy", "type": monitor_type, "url": "https://example.ch", **extra,
+    })
+    kuma_sync._add_monitor(kuma_sync.Session(api), "legacy", kwargs)
+    assert api.added == [{
+        "name": "legacy", "type": monitor_type, "url": "https://example.ch",
+        "interval": 60, "maxretries": 0, "retryInterval": 60, **extra,
+    }]
 
 
 @pytest.mark.parametrize("missing", ["jsonPath", "jsonPathOperator", "expectedValue"])
