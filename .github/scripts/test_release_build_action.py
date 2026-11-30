@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_build
+import release_manifest
 from release_manifest import ReleaseIdentity, produce_image_manifest, release_image_tag
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +67,97 @@ class CommandStub:
 
 
 class ReleaseBuildActionTests(unittest.TestCase):
+    def test_hpc_tag_manifest_retention(self):
+        action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+        release = next(step for step in action["runs"]["steps"] if step.get("id") == "release")
+        snippet = release["run"][release["run"].index('if [[ "$GITHUB_REF"'):]
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash unavailable")
+        for repo, ref, days in (
+            ("bigler-webapps/hpc-bridge", "refs/tags/v1.2.3", "90"),
+            ("bigler-webapps/hpc-bridge", "refs/tags/v0.0.0", "90"),
+            ("bigler-webapps/hpc-bridge", "refs/heads/main", "90"),
+            ("bigler-webapps/hpc-bridge", "refs/heads/develop", "7"),
+            ("bigler-webapps/hpc-bridge", "refs/tags/v01.2.3", "7"),
+            ("bigler-webapps/hpc-bridge", "refs/tags/v1.2.3-rc1", "7"),
+            ("bigler-webapps/hpc-bridge", "refs/tags/v" + "1" * 128 + ".2.3", "7"),
+            ("bigler-webapps/sample-app", "refs/tags/v1.2.3", "7"),
+            ("other/hpc-bridge", "refs/tags/v1.2.3", "7"),
+        ):
+            with self.subTest(repo=repo, ref=ref), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                out.write_text("", encoding="utf-8")
+                result = subprocess.run([bash, "-c", snippet], env={
+                    "GITHUB_REPOSITORY": repo, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(out),
+                    "PATH": os.environ.get("PATH", ""),
+                }, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.read_text(encoding="utf-8"), f"days={days}\n")
+
+    def test_hpc_version_tag_identity_is_preserved_and_bound_to_expected_ref(self):
+        ref = "refs/tags/v1.2.3"
+        workflow_ref = "bigler-webapps/hpc-bridge/.github/workflows/release.yml@" + ref
+        env = context(GITHUB_REPOSITORY="bigler-webapps/hpc-bridge", GITHUB_REF=ref,
+                      GITHUB_WORKFLOW_REF=workflow_ref, RELEASE_WORKFLOW_REF=workflow_ref,
+                      RELEASE_IMAGE_NAMESPACE="ghcr.io/bigler-webapps/hpc-bridge-backend")
+        stub = CommandStub()
+        _, raw = release_build.produce(env, output_dir=Path(tempfile.mkdtemp()) / "output", run=stub)
+        identity = ReleaseIdentity(env["GITHUB_REPOSITORY"], SHA, ref, ".github/workflows/release.yml", 123456, 2)
+        self.assertEqual(json.loads(raw)["source_ref"], ref)
+        release_manifest.validate_manifest_structure(raw, expected=identity,
+                                                     expected_image_namespace=env["RELEASE_IMAGE_NAMESPACE"])
+        for other in ("refs/tags/v1.2.4", "refs/heads/main"):
+            with self.subTest(ref=other), self.assertRaisesRegex(release_manifest.ManifestError, "release_identity_mismatch"):
+                release_manifest.validate_manifest_structure(raw, expected=ReleaseIdentity(identity.repository, SHA, other, identity.workflow, 123456, 2),
+                                                             expected_image_namespace=env["RELEASE_IMAGE_NAMESPACE"])
+
+    def test_hpc_tag_ref_maximum_length_is_accepted(self):
+        ref = "refs/tags/v" + "1" * 113 + ".2.3"
+        self.assertEqual(len(ref), 128)
+        workflow_ref = "bigler-webapps/hpc-bridge/.github/workflows/release.yml@" + ref
+        env = context(GITHUB_REPOSITORY="bigler-webapps/hpc-bridge", GITHUB_REF=ref,
+                      GITHUB_WORKFLOW_REF=workflow_ref, RELEASE_WORKFLOW_REF=workflow_ref,
+                      RELEASE_IMAGE_NAMESPACE="ghcr.io/bigler-webapps/hpc-bridge-backend")
+        identity, _ = release_build._identity(env, SHA)
+        self.assertEqual(identity.ref, ref)
+        self.assertTrue(release_manifest.valid_source_ref(identity.repository, identity.ref))
+        self.assertTrue(release_image_tag(identity))
+
+    def test_hpc_tag_ref_beyond_maximum_is_refused_before_commands(self):
+        ref = "refs/tags/v" + "1" * 114 + ".2.3"
+        self.assertEqual(len(ref), 129)
+        workflow_ref = "bigler-webapps/hpc-bridge/.github/workflows/release.yml@" + ref
+        env = context(GITHUB_REPOSITORY="bigler-webapps/hpc-bridge", GITHUB_REF=ref,
+                      GITHUB_WORKFLOW_REF=workflow_ref, RELEASE_WORKFLOW_REF=workflow_ref,
+                      RELEASE_IMAGE_NAMESPACE="ghcr.io/bigler-webapps/hpc-bridge-backend")
+        stub = CommandStub()
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            with self.assertRaisesRegex(release_build.ReleaseBuildError, "^source_ref_unsupported$"):
+                release_build.produce(env, output_dir=output, run=stub)
+            self.assertFalse(output.exists())
+        self.assertEqual(stub.calls, [])
+        self.assertFalse(release_manifest.valid_source_ref(env["GITHUB_REPOSITORY"], ref))
+        identity = ReleaseIdentity(env["GITHUB_REPOSITORY"], SHA, ref, ".github/workflows/release.yml", 123456, 2)
+        with self.assertRaisesRegex(release_manifest.ManifestError, "invalid_expected_ref"):
+            release_image_tag(identity)
+
+    def test_tag_refs_are_narrow_and_do_not_authorize_other_repositories(self):
+        for repo, ref in (("bigler-webapps/sample-app", "refs/tags/v1.2.3"),
+                          ("bigler-webapps/hpc-bridge", "refs/tags/main"),
+                          ("bigler-webapps/hpc-bridge", "refs/tags/v1.2.3-extra"),
+                          ("bigler-webapps/hpc-bridge", "refs/tags/v01.2.3")):
+            with self.subTest(repo=repo, ref=ref):
+                wf = repo + "/.github/workflows/release.yml@" + ref
+                stub = CommandStub()
+                output = Path(tempfile.mkdtemp()) / "output"
+                with self.assertRaisesRegex(release_build.ReleaseBuildError, "source_ref_unsupported"):
+                    release_build.produce(context(GITHUB_REPOSITORY=repo, GITHUB_REF=ref,
+                                                  GITHUB_WORKFLOW_REF=wf, RELEASE_WORKFLOW_REF=wf), output_dir=output, run=stub)
+                self.assertEqual(stub.calls, [])
+                self.assertFalse(output.exists())
+
     def test_manifest_retention_and_public_contract(self):
         action = yaml.safe_load((ROOT / '.github/actions/publish-backend-image/action.yml').read_text(encoding='utf-8'))
         self.assertEqual(set(action['inputs']), {

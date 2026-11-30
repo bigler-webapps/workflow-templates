@@ -27,6 +27,7 @@ _IMAGE = re.compile(r"ghcr\.io/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9][a-z0-9._
 _IMAGE_NAMESPACE = re.compile(r"ghcr\.io/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9][a-z0-9._-]*-backend\Z")
 _WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*\.yml\Z")
 _TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
+_HPC_TAG_REF = re.compile(r"refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 _SAFE_ARTIFACT = re.compile(r"release-static-[1-9][0-9]*-[1-9][0-9]*\Z")
 # A release may carry further images next to the primary one (WM-INF-122): each is named by a key of the trusted policy.
 _ADDITIONAL_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -69,6 +70,13 @@ def _valid_text(value: object) -> bool:
     return isinstance(value, str) and bool(value) and all(ord(char) >= 0x20 and ord(char) != 0x7F for char in value)
 
 
+def valid_source_ref(repository: str, ref: str) -> bool:
+    """Recognize release identity only; this does not authorize deployment."""
+    return (ref in ("refs/heads/develop", "refs/heads/main") or
+            (repository == "bigler-webapps/hpc-bridge" and isinstance(ref, str)
+             and len(ref) <= 128 and bool(_HPC_TAG_REF.fullmatch(ref))))
+
+
 def _validate_identity(identity: ReleaseIdentity) -> None:
     if not isinstance(identity, ReleaseIdentity):
         _fail("invalid_expected_identity")
@@ -77,7 +85,7 @@ def _validate_identity(identity: ReleaseIdentity) -> None:
         _fail("invalid_expected_repository")
     if not isinstance(identity.sha, str) or not _SHA.fullmatch(identity.sha):
         _fail("invalid_expected_sha")
-    if identity.ref not in ("refs/heads/develop", "refs/heads/main"):
+    if not valid_source_ref(identity.repository, identity.ref):
         _fail("invalid_expected_ref")
     if not isinstance(identity.workflow, str) or not _WORKFLOW.fullmatch(identity.workflow):
         _fail("invalid_expected_workflow")

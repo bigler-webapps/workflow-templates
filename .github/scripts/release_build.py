@@ -61,7 +61,7 @@ def _identity(env: dict[str, str], git_head: str) -> tuple[ReleaseIdentity, str]
     wf_ref, supplied_wf_ref = env.get("GITHUB_WORKFLOW_REF", ""), env.get("RELEASE_WORKFLOW_REF", "")
     if not _scalar(repo, _REPO) or not _scalar(sha, _SHA) or git_head != sha:
         raise ReleaseBuildError("source_identity_invalid")
-    if ref not in ("refs/heads/develop", "refs/heads/main"):
+    if not release_manifest.valid_source_ref(repo, ref):
         raise ReleaseBuildError("source_ref_unsupported")
     if not run_id.isascii() or not run_id.isdecimal() or int(run_id) <= 0 or not attempt.isascii() or not attempt.isdecimal() or int(attempt) <= 0:
         raise ReleaseBuildError("run_identity_invalid")

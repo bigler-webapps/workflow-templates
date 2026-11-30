@@ -1429,5 +1429,113 @@ class SubprocessAdapterTests(unittest.TestCase):
                 self.assertTrue(all(type(t) in (int,float) and 0 <= t <= 1 for t in made[0].waits))
 
 
+class ApprovedHostMountTests(TargetFixture):
+    def setUp(self):
+        super().setUp()
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.mount = pt.HostMount("web", str(self.data), "/data", "rw")
+        self.target = replace(self.target, host_mounts=(self.mount,))
+
+    def rendered(self, **changes):
+        bind = {"type": "bind", "source": str(self.data), "target": "/data",
+                "read_only": False, "bind": {"create_host_path": False}}
+        bind.update(changes)
+        return {"services": {"web": {"volumes": [bind, {"type": "volume", "source": "media", "target": "/media"}]}},
+                "volumes": {"media": {}}}
+
+    def test_approved_mount_and_named_volume(self):
+        pt._validate_target(self.target, IDENTITY)
+        snapshots, _ = pt._private_inputs(self.target, self.app, self.job / "runtime-input.txt", self.docker, self.tmp)
+        pt._check_snapshots(snapshots)
+        pt._validate_rendered_mounts(self.rendered(), self.target)
+
+    def test_approved_read_only_mount_and_named_volume(self):
+        mount = replace(self.mount, mode="ro")
+        target = replace(self.target, host_mounts=(mount,))
+        pt._validate_target(target, IDENTITY)
+        snapshots, _ = pt._private_inputs(target, self.app, self.job / "runtime-input.txt", self.docker, self.tmp)
+        pt._check_snapshots(snapshots)
+        pt._validate_rendered_mounts(self.rendered(read_only=True), target)
+
+    def test_replaced_approved_mount_is_rejected(self):
+        snapshots, _ = pt._private_inputs(self.target, self.app, self.job / "runtime-input.txt", self.docker, self.tmp)
+        self.data.rename(self.root / "original-data")
+        self.data.mkdir()
+        with self.assertRaises(pt.PrebuiltTargetError) as raised:
+            pt._check_snapshots(snapshots)
+        self.assertEqual(raised.exception.code, "target_path_replaced")
+
+    def test_rendered_mount_must_match_exactly_and_never_create_source(self):
+        for change in ({"target": "/other"}, {"read_only": True}, {"source": str(self.root / "other")},
+                       {"bind": {"create_host_path": True}}, {"bind": {}}, {"type": "tmpfs"}):
+            with self.subTest(change=change), self.assertRaises(pt.PrebuiltTargetError):
+                pt._validate_rendered_mounts(self.rendered(**change), self.target)
+        with self.assertRaises(pt.PrebuiltTargetError):
+            pt._validate_rendered_mounts(self.rendered(), replace(self.target, host_mounts=()))
+        config = self.rendered()
+        config["volumes"]["media"] = {"driver_opts": {"type": "none", "device": "/etc", "o": "bind"}}
+        with self.assertRaises(pt.PrebuiltTargetError):
+            pt._validate_rendered_mounts(config, self.target)
+
+    def test_protected_missing_and_symlink_sources_are_rejected(self):
+        for source in (self.app / "data", self.job, self.docker, self.tmp, self.root, Path("/run/secrets")):
+            with self.subTest(source=source), self.assertRaises(pt.PrebuiltTargetError):
+                pt._validate_target(replace(self.target, host_mounts=(replace(self.mount, source=str(source)),)), IDENTITY)
+        missing = replace(self.target, host_mounts=(replace(self.mount, source=str(self.root / "missing")),))
+        with self.assertRaises(pt.PrebuiltTargetError):
+            pt._private_inputs(missing, self.app, self.job / "runtime-input.txt", self.docker, self.tmp)
+        if os.name != "nt":
+            link = self.root / "link"
+            link.symlink_to(self.data, target_is_directory=True)
+            linked = replace(self.target, host_mounts=(replace(self.mount, source=str(link)),))
+            with self.assertRaises(pt.PrebuiltTargetError):
+                pt._private_inputs(linked, self.app, self.job / "runtime-input.txt", self.docker, self.tmp)
+
+    def test_gate_destination_cannot_be_shadowed(self):
+        for destination in ("/run", "/run/webapp-recovery", "/run/webapp-recovery/gate"):
+            with self.subTest(destination=destination), self.assertRaises(pt.PrebuiltTargetError):
+                pt._validate_target(replace(self.target, host_mounts=(replace(self.mount, destination=destination),)), IDENTITY)
+
+    def test_rendered_gate_shadowing_rejected_before_pull(self):
+        for kind in ("volume", "bind"):
+            for destination in ("/run", "/run/webapp-recovery", "/run/webapp-recovery/gate"):
+                with self.subTest(kind=kind, destination=destination):
+                    config = FakeExecutor().config
+                    mount = {"type": kind, "source": "media" if kind == "volume" else str(self.data),
+                             "target": destination}
+                    if kind == "bind":
+                        mount.update(read_only=False, bind={"create_host_path": False})
+                    config["services"]["web"]["volumes"] = [mount]
+                    config["volumes"] = {"media": {}}
+                    executor = FakeExecutor(config=config)
+                    with self.assertRaises(pt.PrebuiltTargetError) as raised:
+                        self.execute(executor=executor, target=replace(self.target, host_mounts=()))
+                    self.assertEqual(raised.exception.code, "compose_mounts_invalid")
+                    self.assertEqual(len(executor.calls), 1)
+                    self.assertIn("config", executor.calls[0][0])
+                    self.assertFalse(any("pull" in call[0] for call in executor.calls))
+
+        config = FakeExecutor().config
+        config["services"]["web"]["volumes"] = self.rendered()["services"]["web"]["volumes"]
+        config["volumes"] = {"media": {}}
+        executor = FakeExecutor(config=config)
+        self.execute(executor=executor)
+        self.assertTrue(any("pull" in call[0] for call in executor.calls))
+
+    def test_execution_checks_mounts_before_pull(self):
+        config = FakeExecutor().config
+        config["services"]["web"]["volumes"] = self.rendered()["services"]["web"]["volumes"]
+        config["volumes"] = {"media": {}}
+        executor = FakeExecutor(config=config)
+        self.execute(executor=executor)
+        self.assertTrue(any("pull" in call[0] for call in executor.calls))
+        config["services"]["web"]["volumes"][0]["target"] = "/other"
+        executor = FakeExecutor(config=config)
+        with self.assertRaises(pt.PrebuiltTargetError):
+            self.execute(executor=executor)
+        self.assertFalse(any("pull" in call[0] for call in executor.calls))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

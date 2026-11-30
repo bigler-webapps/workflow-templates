@@ -14,7 +14,8 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+import posixpath
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
@@ -91,6 +92,16 @@ class ComposeControl:
 
 
 @dataclass(frozen=True)
+class HostMount:
+    """An exact host directory bind approved by the trusted target policy."""
+
+    service: str
+    source: str
+    destination: str
+    mode: str
+
+
+@dataclass(frozen=True)
 class TargetSpec:
     """Trusted target capabilities; no field is read from a release artifact.
 
@@ -119,6 +130,7 @@ class TargetSpec:
     # have exited with code 0 and fail the deployment by name otherwise. Every other service must keep running.
     additional_image_services: tuple[tuple[str, str, str], ...] = ()
     one_shot_services: tuple[str, ...] = ()
+    host_mounts: tuple[HostMount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -275,6 +287,30 @@ def _validate_target(target: object, expected: object) -> tuple[Path, Path, Path
             _fail("one_shot_services_invalid")
     if len(set(one_shot)) != len(one_shot):
         _fail("one_shot_services_invalid")
+    if type(target.host_mounts) is not tuple or len(target.host_mounts) > 32:
+        _fail("host_mounts_invalid")
+    destinations = set()
+    for mount in target.host_mounts:
+        if (type(mount) is not HostMount or mount.service not in expected_services
+                or type(mount.mode) is not str or mount.mode not in ("ro", "rw")):
+            _fail("host_mounts_invalid")
+        source = _absolute_path(mount.source)
+        if (type(mount.destination) is not str or not mount.destination.startswith("/")
+                or posixpath.normpath(mount.destination) != mount.destination
+                or any(ord(c) < 32 or ord(c) == 127 or c in "\\;&|`$<>\"'" for c in mount.destination)):
+            _fail("host_mounts_invalid")
+        destination = PurePosixPath(mount.destination)
+        gate = PurePosixPath(_GATE_TARGET)
+        if (destination == gate or gate in destination.parents or destination in gate.parents
+                or destination == PurePosixPath("/")):
+            _fail("host_mounts_invalid")
+        protected = (app, runtime.parent, docker_config, temp_parent, Path("/run"),
+                     Path("/var/run"), Path("/var/lib/webapp-recovery"), Path("/etc"))
+        if any(source == path or source in path.parents or path in source.parents for path in protected):
+            _fail("host_mount_scope_invalid")
+        if (mount.service, mount.destination) in destinations:
+            _fail("host_mounts_invalid")
+        destinations.add((mount.service, mount.destination))
     return app, runtime, docker_config, temp_parent, tuple(sorted(sidecars))
 
 
@@ -342,6 +378,16 @@ def _private_inputs(target: TargetSpec, app: Path, runtime: Path, docker_config:
     snapshots: dict[Path, tuple[int, int, int, int, int, int]] = {}
     for directory in (app, docker_config, temp_parent, runtime.parent):
         snapshots[directory] = _identity(directory, kind="dir")
+    for mount in target.host_mounts:
+        path = Path(mount.source)
+        _no_symlink_ancestors(path)
+        try:
+            info = path.lstat()
+        except OSError:
+            _fail("target_path_missing")
+        if not stat.S_ISDIR(info.st_mode):
+            _fail("target_directory_invalid")
+        snapshots[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_uid, 0, 0, "host_mount")
     # Runtime values are deliberately never opened or read.
     snapshots[runtime] = _identity(runtime, kind="file", required_mode=0o600)
     _identity(docker_config, kind="dir", required_mode=0o700)
@@ -359,6 +405,55 @@ def _private_inputs(target: TargetSpec, app: Path, runtime: Path, docker_config:
         controls[path] = payload
     snapshots[docker_config / "config.json"] = _docker_profile(docker_config)
     return snapshots, controls
+
+
+def _validate_rendered_mounts(config: dict, target: TargetSpec) -> None:
+    """Require exact reviewed binds and reject named-volume bind drivers."""
+    volumes = config.get("volumes", {})
+    if type(volumes) is not dict:
+        _fail("compose_mounts_invalid")
+    for volume in volumes.values():
+        if (type(volume) is not dict or volume.get("driver_opts")
+                or volume.get("external") or volume.get("driver", "local") != "local"):
+            _fail("compose_mounts_invalid")
+    expected = {(m.service, m.source, m.destination, m.mode == "ro") for m in target.host_mounts}
+    observed = set()
+    for service, body in config["services"].items():
+        if type(body) is not dict:
+            _fail("compose_mounts_invalid")
+        mounts = body.get("volumes", [])
+        if type(mounts) is not list:
+            _fail("compose_mounts_invalid")
+        for mount in mounts:
+            if type(mount) is not dict:
+                _fail("compose_mounts_invalid")
+            destination = mount.get("target")
+            if type(destination) is not str:
+                _fail("compose_mounts_invalid")
+            destination_path = PurePosixPath(destination)
+            gate = PurePosixPath(_GATE_TARGET)
+            if destination_path == gate or gate in destination_path.parents or destination_path in gate.parents:
+                _fail("compose_mounts_invalid")
+            if mount.get("type") == "volume":
+                continue
+            if mount.get("type") != "bind":
+                _fail("compose_mounts_invalid")
+            if set(mount) - {"type", "source", "target", "read_only", "bind"}:
+                _fail("compose_mounts_invalid")
+            options = mount.get("bind", {})
+            read_only = mount.get("read_only", False)
+            if (type(options) is not dict or set(options) - {"create_host_path"}
+                    or options.get("create_host_path") is not False
+                    or type(read_only) is not bool):
+                _fail("compose_mounts_invalid")
+            if type(mount.get("source")) is not str or type(mount.get("target")) is not str:
+                _fail("compose_mounts_invalid")
+            item = (service, mount.get("source"), mount.get("target"), read_only)
+            if item not in expected or item in observed:
+                _fail("compose_mounts_mismatch")
+            observed.add(item)
+    if observed != expected:
+        _fail("compose_mounts_mismatch")
 
 
 def _gate_state_file(project: str) -> Path:
@@ -576,6 +671,16 @@ def _docker_profile(directory: Path):
 
 def _check_snapshots(snapshots: Mapping[Path, tuple[int, int, int, int, int, int]]) -> None:
     for path, expected in snapshots.items():
+        if len(expected) == 7 and expected[-1] == "host_mount":
+            _no_symlink_ancestors(path)
+            try:
+                info = path.lstat()
+            except OSError:
+                _fail("target_path_missing")
+            if (not stat.S_ISDIR(info.st_mode) or
+                    (info.st_dev, info.st_ino, info.st_mode, info.st_uid, 0, 0) != expected[:6]):
+                _fail("target_path_replaced")
+            continue
         kind = "dir" if path.is_dir() else "file"
         if _identity(path, kind=kind) != expected:
             _fail("target_path_replaced")
@@ -1001,6 +1106,7 @@ def execute_image_deployment(
         expected_services = set(released) | {name for name, _ in sidecars}
         if set(service_config) != expected_services:
             _fail("compose_services_mismatch")
+        _validate_rendered_mounts(config, target)
         wanted_images = {**dict(sidecars), **released}
         health_required = set()
         for service, rendered in service_config.items():
