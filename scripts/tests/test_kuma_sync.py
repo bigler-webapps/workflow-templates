@@ -803,6 +803,94 @@ class RecordingApi:
         pass
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("json_path,operator,expected_value", [
+    ("$.status", "==", "ok"),
+    ("$.reason", "!=", "WM_JOB_HEALTHY"),
+])
+def test_json_query_project_declaration_reaches_client(
+        tmp_path, existing, json_path, operator, expected_value):
+    project = tmp_path / "project.yaml"
+    project.write_text(
+        "project_name: app\nmonitoring:\n  skip_auto: true\n  extra:\n"
+        "    - name: job-status\n      type: json-query\n"
+        f"      url: https://example.ch/status\n      jsonPath: {json_path}\n"
+        f"      jsonPathOperator: '{operator}'\n      expectedValue: {expected_value}\n",
+        encoding="utf-8",
+    )
+
+    class Api(RecordingApi):
+        def __init__(self):
+            super().__init__([])
+            self.edited = []
+
+        def get_monitors(self):
+            return [{"name": "job-status", "id": 42}] if existing else []
+
+        def edit_monitor(self, monitor_id, **kwargs):
+            self.edited.append((monitor_id, kwargs))
+
+    api = Api()
+    kuma_sync.sync_monitors(api, project_yaml_path=project,
+                            notifications_config_path=str(tmp_path / "missing.yml"))
+    kwargs = api.edited[0][1] if existing else api.added[0]
+    assert (kwargs["jsonPath"], kwargs["jsonPathOperator"], kwargs["expectedValue"]) == (
+        json_path, operator, expected_value
+    )
+    if existing:
+        assert api.edited[0][0] == 42
+
+
+@pytest.mark.parametrize("missing", ["jsonPath", "jsonPathOperator", "expectedValue"])
+def test_json_query_missing_field_is_rejected(missing):
+    spec = {"name": "job-status", "type": "json-query", "jsonPath": "$.status",
+            "jsonPathOperator": "==", "expectedValue": "ok"}
+    del spec[missing]
+    with pytest.raises(ValueError) as exc:
+        kuma_sync._build_monitor_kwargs(spec)
+    assert "job-status" in str(exc.value) and missing in str(exc.value)
+
+
+@pytest.mark.parametrize("field", ["jsonPath", "jsonPathOperator", "expectedValue"])
+def test_json_query_none_field_is_rejected(field):
+    spec = {"name": "job-status", "type": "json-query", "jsonPath": "$.status",
+            "jsonPathOperator": "==", "expectedValue": "ok"}
+    spec[field] = None
+    with pytest.raises(ValueError) as exc:
+        kuma_sync._build_monitor_kwargs(spec)
+    assert "job-status" in str(exc.value) and field in str(exc.value)
+
+
+def test_json_query_missing_all_fields_names_each():
+    with pytest.raises(ValueError) as exc:
+        kuma_sync._build_monitor_kwargs({"name": "job-status", "type": "json-query"})
+    assert all(field in str(exc.value) for field in
+               ("job-status", "jsonPath", "jsonPathOperator", "expectedValue"))
+
+
+@pytest.mark.parametrize("monitor_type,extra,expected_extra", [
+    ("http", {"accepted_statuscodes": ["200"]}, {"accepted_statuscodes": ["200"]}),
+    ("keyword", {"keyword": "healthy"}, {"keyword": "healthy"}),
+])
+def test_json_fields_do_not_change_existing_type_client_kwargs(monitor_type, extra, expected_extra):
+    spec = {"name": "legacy", "type": monitor_type, "url": "https://example.ch",
+            "jsonPath": "$.status", "jsonPathOperator": "==", "expectedValue": "ok", **extra}
+    assert kuma_sync._build_monitor_kwargs(spec) == {
+        "name": "legacy", "type": monitor_type, "url": "https://example.ch",
+        "interval": 60, "maxretries": 0, "retryInterval": 60, **expected_extra,
+    }
+
+
+def test_json_query_expected_value_change_is_detected():
+    kwargs = kuma_sync._build_monitor_kwargs({
+        "name": "job-status", "type": "json-query", "jsonPath": "$.status",
+        "jsonPathOperator": "==", "expectedValue": "ok",
+    })
+    existing = dict(kwargs, expectedValue="failed")
+    assert kuma_sync._monitor_changed(kwargs, dict(kwargs)) is False
+    assert kuma_sync._monitor_changed(kwargs, existing) is True
+
+
 def test_multi_resolves_default_notifications_like_single_path(tmp_path, monkeypatch):
     """The `multi` path never called get_notifications() at all before this
     WO — every CI-created monitor had an empty notificationIDList. This

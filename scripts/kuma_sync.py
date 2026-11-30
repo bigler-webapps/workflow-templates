@@ -599,6 +599,12 @@ def _build_monitor_kwargs(spec):
         kwargs["port"] = int(spec["port"])
     if "keyword" in spec:
         kwargs["keyword"] = spec["keyword"]
+    if kwargs["type"] == "json-query":
+        fields = ("jsonPath", "jsonPathOperator", "expectedValue")
+        missing = [field for field in fields if field not in spec or spec[field] is None]
+        if missing:
+            raise ValueError(f"Monitor {spec['name']!r} missing required fields: {', '.join(missing)}")
+        kwargs.update({field: spec[field] for field in fields})
     if "method" in spec:
         kwargs["method"] = spec["method"]
     if "body" in spec:
