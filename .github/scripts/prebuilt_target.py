@@ -40,6 +40,7 @@ MAX_SERVICES = 32
 COMPOSE_PARSER_VERSION = "6.0.3"
 _PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _ENVIRONMENTS = {"staging": "refs/heads/develop", "production": "refs/heads/main"}
+_HPC_REPOSITORY = "bigler-webapps/hpc-bridge"
 _SERVICE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _NAME_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
@@ -167,6 +168,12 @@ def _plain_text(value: object, pattern: re.Pattern[str]) -> bool:
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
+def _release_ref_allowed(environment: str, repository: str, ref: object) -> bool:
+    return type(ref) is str and (ref == _ENVIRONMENTS[environment] or (
+        environment == "production" and repository == _HPC_REPOSITORY
+        and ref.startswith("refs/tags/") and release_manifest.valid_source_ref(repository, ref)))
+
+
 def _valid_pinned_image(value: object) -> bool:
     """Shared canonical image/namespace/port boundary for target policy."""
     if not _plain_text(value, _IMAGE) or len(value.partition('@')[0]) > 255:
@@ -202,7 +209,7 @@ def _validate_target(target: object, expected: object) -> tuple[Path, Path, Path
     if (len(expected.repository) > 256 or len(expected.workflow) > 256
             or not 0 < expected.run_id <= 2**63-1 or not 0 < expected.attempt <= 2**31-1):
         _fail("expected_identity_invalid")
-    if expected.ref != _ENVIRONMENTS[target.environment]:
+    if not _release_ref_allowed(target.environment, expected.repository, expected.ref):
         _fail("environment_ref_mismatch")
     app = _absolute_path(target.application_dir)
     runtime = _absolute_path(target.runtime_env_path)
@@ -1055,7 +1062,7 @@ def execute_image_deployment(
     for service, key, _ in target.additional_image_services:
         released[service] = manifest["output"]["additional_images"][key]
     one_shot = frozenset(target.one_shot_services)
-    if expected_identity.ref != _ENVIRONMENTS[target.environment]:
+    if not _release_ref_allowed(target.environment, expected_identity.repository, expected_identity.ref):
         _fail("environment_ref_mismatch")
     output_dir: Path | None = None
     output_identity = None
