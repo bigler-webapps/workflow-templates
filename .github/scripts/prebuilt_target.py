@@ -1339,6 +1339,312 @@ def execute_image_deployment(
     return deployment_result
 
 
+
+def execute_image_recreate(
+    *, expected_identity: release_manifest.ReleaseIdentity, released_images: dict,
+    target: TargetSpec, executor: _Executor | None = None,
+    clock: Callable[[], float] = time.monotonic, deadline: float | None = None,
+    recovery: object | None = None,
+) -> DeploymentResult:
+    """Recreate a target at its supplied immutable release images."""
+    if type(released_images) is not dict:
+        _fail("recreate_images_invalid")
+    try:
+        expected_released = set(target.image_services) | {s for s, _, _ in target.additional_image_services}
+        valid_images = (set(released_images) == expected_released and all(
+            _valid_pinned_image(value) and "@sha256:" in value for value in released_images.values()))
+    except (AttributeError, TypeError, ValueError):
+        _fail("recreate_images_invalid")
+    if not valid_images:
+        _fail("recreate_images_invalid")
+    app, runtime, docker_config, temp_parent, sidecars = _validate_target(target, expected_identity)
+    if not callable(clock):
+        _fail("executor_invalid")
+    if executor is not None and not callable(getattr(executor, "run", None)):
+        _fail("executor_invalid")
+    start = _now(clock)
+    if deadline is None:
+        whole_deadline = float(start) + MAX_DEPLOY_SECONDS
+    else:
+        if not _finite_number(deadline) or deadline <= start:
+            _fail("deadline_invalid")
+        whole_deadline = min(float(deadline), float(start) + MAX_DEPLOY_SECONDS)
+    if _now(clock) >= whole_deadline:
+        _fail("deadline_exceeded")
+    snapshots, _ = _private_inputs(target, app, runtime, docker_config, temp_parent)
+    _check_snapshots(snapshots)
+    released = dict(released_images)
+    image = released[target.image_services[0]]
+    one_shot = frozenset(target.one_shot_services)
+    if not _release_ref_allowed(target.environment, expected_identity.repository, expected_identity.ref):
+        _fail("environment_ref_mismatch")
+    output_dir: Path | None = None
+    output_identity = None
+    configuration_lock = None
+    activation_attempted = False
+    recovery_started = False
+    failure: PrebuiltTargetError | None = None
+    deployment_result: DeploymentResult | None = None
+    try:
+        if _now(clock) >= whole_deadline:
+            _fail("deadline_exceeded")
+        configuration_lock = _lock_configurations(temp_parent, snapshots[temp_parent])
+        prefix = f"prebuilt-target-config-{target.project_name}-"
+        older_configurations = _older_configurations(temp_parent, prefix)
+        output_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=temp_parent))
+        output_identity = _identity(output_dir, kind="dir", required_mode=0o700)
+        override = output_dir / _RENDER_OVERRIDE
+        # !reset removes a base build mapping; plain null would inherit it.
+        override_data = ("services:\n" + "".join(
+            f"  {service}:\n    image: {json.dumps(released[service])}\n    build: !reset null\n"
+            f"    env_file: [{json.dumps(str(runtime))}]\n"
+            for service in (*target.image_services, *(item[0] for item in target.additional_image_services)))).encode("ascii")
+        _write_private_file(override, override_data)
+        override_identity = _identity(override, kind="file")
+        snapshots[output_dir] = output_identity
+        snapshots[override] = override_identity
+        compose_base = (*_DOCKER, "compose", "--project-name", target.project_name,
+                        "--project-directory", str(app))
+        compose_prefix = list(compose_base)
+        for control in target.compose:
+            compose_prefix.extend(("--file", control.filename))
+        compose_prefix.extend(("--file", str(override)))
+        compose_prefix.extend(("--env-file", str(runtime)))
+        render_prefix = tuple(compose_prefix)
+        child_env = {"PATH": os.defpath, "HOME": str(Path.home()), "LANG": "C.UTF-8",
+                     "LC_ALL": "C.UTF-8", "DOCKER_CONFIG": str(docker_config)}
+        selected_executor = executor if executor is not None else _SubprocessExecutor()
+        run = lambda args, capture=False: _run(
+            selected_executor, args, cwd=str(app), env=child_env,
+            timeout=whole_deadline - _now(clock), capture=capture,
+            deadline=whole_deadline, clock=clock, snapshots=snapshots,
+        )
+        config_raw = run(render_prefix + ("config", "--format", "json"), capture=True)
+        config = _safe_json(config_raw)
+        if type(config) is not dict or type(config.get("services")) is not dict:
+            _fail("compose_config_invalid")
+        service_config = config["services"]
+        expected_services = set(released) | {name for name, _ in sidecars}
+        if set(service_config) != expected_services:
+            _fail("compose_services_mismatch")
+        _validate_rendered_mounts(config, target)
+        wanted_images = {**dict(sidecars), **released}
+        health_required = set()
+        for service, rendered in service_config.items():
+            if type(rendered) is not dict or "build" in rendered:
+                _fail("compose_build_rejected")
+            if "env_file" in rendered:
+                _fail("compose_configuration_not_reusable")
+            wanted = wanted_images[service]
+            if rendered.get("image") != wanted:
+                _fail("compose_image_mismatch")
+            if service in one_shot:
+                # A one-shot helper must not restart by itself: it runs once, exits, and is judged by its exit code.
+                deploy = rendered.get("deploy")
+                restart_policy = deploy.get("restart_policy") if type(deploy) is dict else None
+                condition = restart_policy.get("condition") if type(restart_policy) is dict else None
+                if rendered.get("restart") not in (None, "no") or condition not in (None, "none"):
+                    _fail("one_shot_restart_invalid")
+            healthcheck = rendered.get("healthcheck")
+            if healthcheck is not None:
+                if (type(healthcheck) is not dict or ("disable" in healthcheck
+                        and type(healthcheck["disable"]) is not bool)):
+                    _fail("compose_healthcheck_invalid")
+                if healthcheck.get("disable") is not True and healthcheck.get("test") != ["NONE"]:
+                    health_required.add(service)
+
+        # The canonical Compose model embeds the resolved environment. Recovery
+        # receives only the label paths, so it must be able to reload this model
+        # with no dependency on the provider's current runtime input.
+        deployed_config = output_dir / _DEPLOYED_COMPOSE
+        _write_private_file(deployed_config, config_raw)
+        snapshots[deployed_config] = _identity(deployed_config, kind="file", required_mode=0o600)
+        command_prefix = (*compose_base, "--file", str(deployed_config))
+        child_env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+        reloaded = run(command_prefix + ("config", "--format", "json"), capture=True)
+        if _safe_json(reloaded) != config:
+            _fail("compose_configuration_not_reusable")
+        override.unlink()
+        del snapshots[override]
+        if configuration_lock is not None:
+            output_fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(output_fd)
+                os.fsync(configuration_lock)
+            finally:
+                os.close(output_fd)
+
+        recovery_admitted = _require_gate_state(
+            target.project_name, recovery if target.environment == "staging" else None)
+        run(command_prefix + ("pull",))
+
+        def image_command(reference: str) -> tuple[list[str], list[str]]:
+            raw_command = run(_DOCKER + ("image", "inspect", "--format", _IMAGE_COMMAND_TEMPLATE, reference), capture=True)
+            command_text = raw_command.decode("utf-8", errors="strict")
+            # The template ends in its own newline and Docker Engine 29 appends one more (measured on the staging host, 2026-11-15,
+            # as for the container inspect below): exactly one extra newline is accepted.
+            if command_text.endswith("\n\n"):
+                command_text = command_text[:-1]
+            lines = command_text.splitlines()
+            if len(lines) != 2:
+                _fail("gate_command_unavailable")
+            return (_argv_list(_safe_json((lines[0] + "\n").encode("utf-8"))),
+                    _argv_list(_safe_json((lines[1] + "\n").encode("utf-8"))))
+
+        gated_config = _gated_configuration(config, target.project_name, image_command)
+        if gated_config != config:
+            replacement = output_dir / (_DEPLOYED_COMPOSE + ".gated")
+            _write_private_file(replacement, json.dumps(gated_config, separators=(",", ":")).encode("utf-8"))
+            os.replace(replacement, deployed_config)
+            if configuration_lock is not None:
+                output_fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(output_fd)
+                finally:
+                    os.close(output_fd)
+            snapshots[deployed_config] = _identity(deployed_config, kind="file", required_mode=0o600)
+            reloaded = run(command_prefix + ("config", "--format", "json"), capture=True)
+            if _safe_json(reloaded) != gated_config:
+                _fail("compose_configuration_not_reusable")
+        # A failed or interrupted up can already have created some containers.
+        # Keep both generations until a later complete deployment replaces them.
+        if recovery_admitted:
+            recovery_started = True
+            recovery.before_activate()
+        activation_attempted = True
+        # --no-deps skips the dependency wait a plain up would do, so the sidecars (the dependencies) are waited for here.
+        for names, wait in ((sorted(set(dict(sidecars)) - one_shot), ("--wait",)), (sorted(set(released) - one_shot), ())):
+            if names:
+                run(command_prefix + ("up", "--detach", *wait, "--no-build", "--pull", "never",
+                                      "--force-recreate", "--no-deps", *names))
+        migrated = False
+        health_started = _now(clock)
+        while True:
+            ps_raw = run(command_prefix + ("ps", "--all", "--format", "json", "--no-trunc"), capture=True)
+            try:
+                observed = _decode_ps(ps_raw, expected_services, target.project_name, one_shot)
+                break
+            except PrebuiltTargetError as exc:
+                if exc.code != "compose_ps_health_pending":
+                    raise
+                if _now(clock) + HEALTH_POLL_SECONDS >= min(whole_deadline, health_started + HEALTH_WAIT_SECONDS):
+                    _fail("health_wait_timeout")
+            _pause(HEALTH_POLL_SECONDS)
+        for service in sorted(expected_services):
+            cid, _, _ = observed[service]
+            inspect_raw = _run(
+                selected_executor,
+                _DOCKER + ("inspect", "--format", _INSPECT_TEMPLATE, cid),
+                cwd=str(app), env=child_env,
+                timeout=min(MAX_COMMAND_SECONDS, whole_deadline - _now(clock)), capture=True,
+                deadline=whole_deadline, clock=clock, snapshots=snapshots,
+            )
+            inspect_text = inspect_raw.decode("utf-8", errors="strict")
+            # The template ends in its own newline and Docker Engine 29 appends one more, so real output ends in "\n\n"
+            # (pilot step 8: 9 items, container_inspect_invalid on every real deployment). Exactly one extra newline is
+            # accepted; any further empty line or a missing field still fails the count below.
+            if inspect_text.endswith("\n\n"):
+                inspect_text = inspect_text[:-1]
+            fields = inspect_text.splitlines()
+            if len(fields) != 8:
+                _fail("container_inspect_invalid")
+            values = [_safe_json((field + "\n").encode("utf-8")) for field in fields]
+            (actual_image, state, restarting, health, actual_project, actual_service,
+             working_directory, configuration_files) = values
+            wanted = wanted_images[service]
+            if actual_image != wanted or actual_project != target.project_name or actual_service != service:
+                _fail("container_identity_mismatch")
+            # A recreate does not run the one-shot services again: their containers keep the configuration label of the
+            # deployment that ran them, so only the long-running services are held to the new configuration file.
+            if working_directory != str(app) or (service not in one_shot and configuration_files != str(deployed_config)):
+                _fail("container_configuration_mismatch")
+            if service in one_shot:
+                # Already judged by its exit code in _decode_ps; here it must still be stopped and not restarting.
+                if state != "exited" or restarting is not False:
+                    _fail(_one_shot_code("running", service))
+                continue
+            if (state != "running" or restarting is not False or health not in (None, "healthy")
+                    or (service in health_required and health != "healthy")):
+                _fail("container_unhealthy")
+        # Compose ps can omit project containers without a Compose config hash.
+        # Verify the complete Engine inventory before deleting any older model.
+        project_ids = run(_DOCKER + (
+            "ps", "--all", "--quiet", "--no-trunc",
+            "--filter", f"label=com.docker.compose.project={target.project_name}",
+        ), capture=True)
+        if sorted(project_ids.splitlines()) != sorted(cid.encode("ascii") for cid, _, _ in observed.values()):
+            _fail("container_inventory_mismatch")
+        if _now(clock) >= whole_deadline:
+            _fail("deadline_exceeded")
+        if recovery_admitted:
+            try:
+                recovery.verified({
+                    "project_name": target.project_name,
+                    "source_repository": expected_identity.repository,
+                    "source_sha": expected_identity.sha,
+                    "run_id": expected_identity.run_id,
+                    "attempt": expected_identity.attempt,
+                    "image_digest": image.rsplit("@", 1)[1],
+                    "services": sorted(expected_services),
+                    "one_shot_services": sorted(one_shot),
+                })
+            except BaseException:
+                _fail("recovery_completion_failed")
+        # One-shot containers are not recreated and keep the configuration label of the deployment that ran them, which
+        # recovery reloads: with one-shot services the older generations stay until a later complete deployment replaces them.
+        if not one_shot:
+            _discard_older_configurations(older_configurations)
+        deployment_result = DeploymentResult(
+            image=image, project_name=target.project_name, environment=target.environment,
+            source_repository=expected_identity.repository, source_sha=expected_identity.sha,
+            run_id=expected_identity.run_id, attempt=expected_identity.attempt,
+            services=tuple(sorted(expected_services)), migrated=migrated,
+        )
+    except PrebuiltTargetError as exc:
+        failure = exc
+    except BaseException:
+        failure = PrebuiltTargetError("execution_failed")
+    finally:
+        try:
+            if output_dir is not None and not activation_attempted:
+                _check_snapshots({temp_parent: snapshots[temp_parent]})
+                if output_identity is None:
+                    # No payload exists before identity validation. Only remove
+                    # the newly allocated empty directory, never recurse here.
+                    os.rmdir(output_dir)
+                else:
+                    current = _identity(output_dir, kind="dir")
+                    if current != output_identity:
+                        _fail("cleanup_identity_changed")
+                    shutil.rmtree(output_dir)
+        except PrebuiltTargetError as exc:
+            if failure is None or not recovery_started:
+                failure = exc
+        except BaseException:
+            if failure is None or not recovery_started:
+                failure = PrebuiltTargetError("cleanup_failed")
+        finally:
+            if configuration_lock is not None:
+                if not recovery_started:
+                    os.close(configuration_lock)
+                else:
+                    try:
+                        os.close(configuration_lock)
+                    except BaseException:
+                        if failure is None:
+                            failure = PrebuiltTargetError("cleanup_failed")
+    if failure is not None:
+        if recovery_started:
+            try:
+                recovery.failed()
+            except BaseException:
+                pass
+        raise PrebuiltTargetError(failure.code) from None
+    if deployment_result is None:
+        _fail("execution_failed")
+    return deployment_result
+
+
 def _run(executor: _Executor, argv: tuple[str, ...], *, cwd: str, env: Mapping[str, str],
          timeout: float, capture: bool, deadline: float, clock: Callable[[], float],
          snapshots: Mapping[Path, tuple[int, int, int, int, int, int]]) -> bytes:
