@@ -201,10 +201,7 @@ runs:
         PASSPHRASE: ${{ env.PASSPHRASE }}
       run: |
         set -euo pipefail
-        ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
-          "WORK_TAG=$(printf '%q' "$WORK_TAG") \
-           ENC_PASS=$(printf '%q' "$PASSPHRASE") \
-           bash -s" <<'EOF'
+        { printf 'export ENC_PASS=%q\n' "$PASSPHRASE"; cat <<'EOF'
         set -euo pipefail
         WORK_DIR="/tmp/${WORK_TAG}"
         openssl enc -d -aes-256-cbc -pbkdf2 -pass env:ENC_PASS \
@@ -230,6 +227,9 @@ runs:
         fi
         ls -la "$WORK_DIR"
         EOF
+        } | ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
+          "WORK_TAG=$(printf '%q' "$WORK_TAG") \
+           bash -s"
 
     - name: 🔄 Run restore.py --mode import-only on dest host
       shell: bash

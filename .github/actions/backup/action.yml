@@ -157,21 +157,19 @@ runs:
         # output afterward -- a plain `OUTPUT="$(ssh ...)"` command
         # substitution would buffer everything until the ssh call finishes,
         # which silently turned this step's live log into one end-of-run
-        # burst. `${PIPESTATUS[0]}` is ssh's own exit code, not tee's (tee
+        # burst. `${PIPESTATUS[1]}` is ssh's own exit code, not tee's (tee
         # always exits 0).
         OUTPUT_FILE="$(mktemp)"
-        ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
-          "RESTIC_REPO_LOCAL=$(printf '%q' "$RESTIC_REPO_LOCAL") \
-           RESTIC_REPO_B2=$(printf '%q' "$RESTIC_REPO_B2") \
-           RESTIC_PASSWORD=$(printf '%q' "$RESTIC_PASSWORD") \
-           AWS_ACCESS_KEY_ID=$(printf '%q' "$AWS_ACCESS_KEY_ID") \
-           AWS_SECRET_ACCESS_KEY=$(printf '%q' "$AWS_SECRET_ACCESS_KEY") \
-           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
-           bash -s" <<'EOF' | tee "$OUTPUT_FILE"
+        { printf 'export RESTIC_PASSWORD=%q AWS_ACCESS_KEY_ID=%q AWS_SECRET_ACCESS_KEY=%q\n' "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"; cat <<'EOF'
         set -euo pipefail
         python3 /srv/infrastructure/ops-scripts/backup.py
         EOF
-        RC=${PIPESTATUS[0]}
+        } | ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
+          "RESTIC_REPO_LOCAL=$(printf '%q' "$RESTIC_REPO_LOCAL") \
+           RESTIC_REPO_B2=$(printf '%q' "$RESTIC_REPO_B2") \
+           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
+           bash -s" | tee "$OUTPUT_FILE"
+        RC=${PIPESTATUS[1]}
         OUTPUT="$(cat "$OUTPUT_FILE")"
         rm -f "$OUTPUT_FILE"
 
@@ -224,18 +222,16 @@ runs:
       run: |
         set -euo pipefail
 
-        ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
-          "RESTIC_REPO_B2=$(printf '%q' "$RESTIC_REPO_B2") \
-           RESTIC_PASSWORD=$(printf '%q' "$RESTIC_PASSWORD") \
-           B2_KEY_ID=$(printf '%q' "$B2_KEY_ID") \
-           B2_APP_KEY=$(printf '%q' "$B2_APP_KEY") \
-           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
-           bash -s" <<'EOF'
+        { printf 'export RESTIC_PASSWORD=%q B2_KEY_ID=%q B2_APP_KEY=%q\n' "$RESTIC_PASSWORD" "$B2_KEY_ID" "$B2_APP_KEY"; cat <<'EOF'
         set -euo pipefail
         export AWS_ACCESS_KEY_ID="$B2_KEY_ID"
         export AWS_SECRET_ACCESS_KEY="$B2_APP_KEY"
         python3 /srv/infrastructure/ops-scripts/verify_backup.py
         EOF
+        } | ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
+          "RESTIC_REPO_B2=$(printf '%q' "$RESTIC_REPO_B2") \
+           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
+           bash -s"
 
     - name: 🔄 Sync production data to staging
       id: sync_staging
@@ -254,14 +250,7 @@ runs:
       run: |
         set -euo pipefail
 
-        ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
-          "RESTIC_REPOSITORY=$(printf '%q' "$RESTIC_REPOSITORY") \
-           RESTIC_PASSWORD=$(printf '%q' "$RESTIC_PASSWORD") \
-           AWS_ACCESS_KEY_ID=$(printf '%q' "$AWS_ACCESS_KEY_ID") \
-           AWS_SECRET_ACCESS_KEY=$(printf '%q' "$AWS_SECRET_ACCESS_KEY") \
-           SYNC_STAGING_APPS_JSON=$(printf '%q' "$SYNC_STAGING_APPS_JSON") \
-           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
-           bash -s" <<'EOF'
+        { printf 'export RESTIC_PASSWORD=%q AWS_ACCESS_KEY_ID=%q AWS_SECRET_ACCESS_KEY=%q\n' "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"; cat <<'EOF'
         set -euo pipefail
 
         python3 - <<'PYCODE'
@@ -313,6 +302,11 @@ runs:
         print("=== SYNC COMPLETED SUCCESSFULLY ===")
         PYCODE
         EOF
+        } | ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
+          "RESTIC_REPOSITORY=$(printf '%q' "$RESTIC_REPOSITORY") \
+           SYNC_STAGING_APPS_JSON=$(printf '%q' "$SYNC_STAGING_APPS_JSON") \
+           PYTHONUNBUFFERED=$(printf '%q' "$PYTHONUNBUFFERED") \
+           bash -s"
 
     - name: 🧾 Summarize target result
       if: always()

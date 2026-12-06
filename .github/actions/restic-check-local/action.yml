@@ -77,13 +77,13 @@ runs:
         set -uo pipefail
         echo "== Local repository check: target=${TARGET} repo=${RESTIC_REPO_LOCAL} =="
 
-        ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
-          "RESTIC_REPOSITORY=$(printf '%q' "$RESTIC_REPO_LOCAL") \
-           RESTIC_PASSWORD=$(printf '%q' "$RESTIC_PASSWORD") \
-           bash -s" <<'EOF'
+        { printf 'export RESTIC_PASSWORD=%q\n' "$RESTIC_PASSWORD"; cat <<'EOF'
         set -euo pipefail
         restic check --read-data
         EOF
+        } | ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}" \
+          "RESTIC_REPOSITORY=$(printf '%q' "$RESTIC_REPO_LOCAL") \
+           bash -s"
         RC=$?
 
         if [ "$RC" -ne 0 ]; then
