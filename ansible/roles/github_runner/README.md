@@ -5,6 +5,11 @@ selection and verification to that CI profile and disables Claude auto-update
 in its service. The JIT template remains unchanged. No WFT-CI-43 hardening is implemented: the operator
 dropped that WO on 2026-10-19. Base-image freshness remains WFT-CI-45 work.
 
+`github_runner_sudo_narrowed: false` preserves the historical sudoers file
+byte-for-byte. On a runner set to `true`, `github_runner_sudo_commands` renders
+the exact sudo command allowlist instead. The role rejects shell, interpreter,
+editor, file-manipulation, environment, Tailscale, `ALL`, and wildcard entries.
+
 `operations` is an opt-in profile for the isolated `ops` inventory host in the
 `operations` group, outside `runners`. Set both slot counts to integer 1. The role
 installs its distro packages (`github_runner_operations_packages`: Git, SSH, rsync,

@@ -37,6 +37,10 @@ tailscale_advertise_routes: []
 # from previous invocations.
 tailscale_force_up: false
 
+# Retire the host's default daemon while retaining the package for a separate,
+# explicitly managed daemon such as tailscaled-mgmt.service.
+tailscale_default_daemon_retired: false
+
 # Empty values preserve the historical single-daemon and hosted-runner behavior.
 tailscale_netfilter_mode: ""
 tailscale_accept_dns: ""

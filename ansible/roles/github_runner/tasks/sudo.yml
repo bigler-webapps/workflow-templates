@@ -1,0 +1,44 @@
+---
+# The job user's sudo rights (WM-SEC-41). Included by ci.yml and runnable alone (tasks_from: sudo) by the
+# runner-tailnet-retire play, which must not run the rest of this role.
+
+- name: Assert narrowed gh-runner sudo commands are safe
+  ansible.builtin.assert:
+    that:
+      - github_runner_sudo_commands is sequence
+      - github_runner_sudo_commands is not string
+      - github_runner_sudo_commands | select('search', '(?i)(tailscale|tailscaled|(^|[ /])(sh|bash|dash|zsh|python[0-9.]*|perl|ruby|node|vi|vim|nano|emacs|editor|tee|cp|mv|env|su)([ /]|$))') | list | length == 0
+      - github_runner_sudo_commands | select('search', '(^|[ ,])ALL($|[ ,])') | list | length == 0
+      - github_runner_sudo_commands | select('search', '[*?,!]') | list | length == 0
+      - github_runner_sudo_commands | select('search', '\\[|\\]|\\\\') | list | length == 0
+      - (github_runner_sudo_commands | join(', ')) != 'ALL'
+      - github_runner_sudo_commands | reject('search', '^/usr/bin/apt-get (update -qq|install -y --no-install-recommends [a-z0-9][a-z0-9.+-]*( [a-z0-9][a-z0-9.+-]*)*)$') | list | length == 0
+    fail_msg: >-
+      github_runner_sudo_commands must contain only exact, non-shell command
+      allowlist entries and may not grant ALL or Tailscale access.
+  when: github_runner_sudo_narrowed | bool
+
+- name: Grant gh-runner passwordless sudo
+  # GitHub-hosted runners give their user passwordless sudo; many actions assume
+  # it. Notably deploy-app's tailscale/github-action installs/manages tailscaled
+  # (sudo) → without this the deploy fails with "sudo: a password is required".
+  # Acceptable posture for a DEDICATED runner box: gh-runner already has the
+  # docker group (root-equivalent), jobs are ephemeral (JIT), and §4.8 keeps
+  # test/lint jobs off the prod tailnet. The box hosts no tenant data.
+  become: true
+  ansible.builtin.copy:
+    content: >
+      {{ github_runner_user }} ALL=(ALL) NOPASSWD:{{ github_runner_sudo_commands | join(', ') if github_runner_sudo_narrowed | bool else 'ALL' }}
+    dest: "/etc/sudoers.d/90-{{ github_runner_user }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+  when: not (github_runner_sudo_narrowed | bool and github_runner_sudo_commands | length == 0)
+
+- name: Remove gh-runner sudo entirely when narrowed with an empty allowlist
+  become: true
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/90-{{ github_runner_user }}"
+    state: absent
+  when: github_runner_sudo_narrowed | bool and github_runner_sudo_commands | length == 0

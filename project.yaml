@@ -17,6 +17,10 @@ tests:
   base-role:
     command: python -m pytest -q -p no:cacheprovider ansible/roles/base/tests
     cwd: .
+  runner-roles:
+    runner: wsl
+    command: python3 -m pytest -q -p no:cacheprovider ansible/roles/github_runner/tests ansible/roles/tailscale/tests ansible/roles/tailscale_mgmt/tests ansible/roles/runner_tailnet_binding/tests ansible/roles/runner_tailnet_firewall/tests
+    cwd: .
   staging-health:
     command: python -m pytest -q -p no:cacheprovider .github/scripts/test_staging_health_probe.py .github/scripts/test_staging_health_auth_smoke.py
     cwd: .

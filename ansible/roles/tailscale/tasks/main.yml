@@ -37,11 +37,70 @@
         state: present
         update_cache: true
 
+    - name: Check whether the default Tailscale daemon is masked
+      ansible.builtin.command: systemctl is-enabled tailscaled.service
+      register: _tailscaled_default_enabled
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: tailscale_default_daemon_retired | bool
+
+    - name: Retire the default Tailscale daemon
+      when:
+        - tailscale_default_daemon_retired | bool
+        - _tailscaled_default_enabled.stdout | trim != 'masked'
+      block:
+        - name: Start the default Tailscale daemon for retirement
+          ansible.builtin.systemd:
+            name: tailscaled.service
+            state: started
+
+        - name: Wait for the default Tailscale daemon to respond
+          ansible.builtin.command: tailscale status --json
+          register: _tailscale_retire_before
+          changed_when: false
+          until: _tailscale_retire_before.rc == 0
+          retries: 10
+          delay: 2
+          no_log: true
+
+        - name: Log out of the retired default Tailscale daemon
+          ansible.builtin.command: tailscale logout
+          register: _tailscale_retire_logout
+          changed_when: _tailscale_retire_logout.rc == 0
+          failed_when: >-
+            _tailscale_retire_logout.rc != 0 and
+            (_tailscale_retire_before.stdout | from_json).BackendState not in ['NeedsLogin', 'NoState']
+          no_log: true
+
+        - name: Verify the retired default Tailscale daemon is logged out
+          ansible.builtin.command: tailscale status --json
+          register: _tailscale_retire_after
+          changed_when: false
+          failed_when: >-
+            _tailscale_retire_after.rc != 0 or
+            (_tailscale_retire_after.stdout | from_json).BackendState not in ['NeedsLogin', 'NoState']
+          no_log: true
+
+        - name: Stop, disable, and mask the retired default Tailscale daemon
+          ansible.builtin.systemd:
+            name: tailscaled.service
+            state: stopped
+            enabled: false
+            masked: true
+
+    - name: Unmask the default Tailscale daemon
+      ansible.builtin.systemd:
+        name: tailscaled.service
+        masked: false
+      when: not tailscale_default_daemon_retired | bool
+
     - name: Ensure tailscaled service started and enabled
       ansible.builtin.systemd:
         name: tailscaled
         state: started
         enabled: true
+      when: not tailscale_default_daemon_retired | bool
 
     # Idempotency: skip `tailscale up` when the daemon is already
     # `Running`. CAVEAT: this does not detect declared-vs-live drift for
@@ -52,6 +111,7 @@
       register: _tailscale_status
       changed_when: false
       failed_when: false
+      when: not tailscale_default_daemon_retired | bool
 
     - name: Parse Tailscale backend state
       ansible.builtin.set_fact:
@@ -59,6 +119,7 @@
           {{ (_tailscale_status.stdout | from_json).BackendState
              if (_tailscale_status.rc == 0 and (_tailscale_status.stdout | length) > 0)
              else 'NoState' }}
+      when: not tailscale_default_daemon_retired | bool
 
     # SECURITY NOTE: argv carries the auth-key. `no_log: true` suppresses
     # standard task output, but third-party callback plugins (ARA,
@@ -82,6 +143,7 @@
             + (['--advertise-routes=' ~ (tailscale_advertise_routes | join(','))] if tailscale_advertise_routes else [])
           }}
       when:
+        - not tailscale_default_daemon_retired | bool
         - tailscale_authkey | length > 0
         - (_tailscale_backend_state != 'Running') or (tailscale_force_up | bool)
       no_log: true
@@ -94,12 +156,15 @@
       register: _tailscale_prefs
       changed_when: false
       failed_when: false
-      when: tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
+      when:
+        - not tailscale_default_daemon_retired | bool
+        - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
 
     - name: Parse Tailscale preferences
       ansible.builtin.set_fact:
         _tailscale_prefs_json: "{{ _tailscale_prefs.stdout | from_json }}"
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
         - _tailscale_prefs.rc == 0
@@ -112,6 +177,7 @@
                  + (['--accept-dns=' ~ tailscale_accept_dns] if tailscale_accept_dns | length > 0 else [])
                  + (['--auto-update=' ~ tailscale_auto_update] if tailscale_auto_update | length > 0 else []) }}
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
         - >-
@@ -128,6 +194,7 @@
       register: _tailscale_prefs_post
       changed_when: false
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
 
@@ -135,6 +202,7 @@
       ansible.builtin.set_fact:
         _tailscale_prefs_post_json: "{{ _tailscale_prefs_post.stdout | from_json }}"
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
 
@@ -142,6 +210,7 @@
       ansible.builtin.debug:
         msg: "NetfilterMode={{ _tailscale_prefs_post_json.NetfilterMode | default('?') }} CorpDNS={{ _tailscale_prefs_post_json.CorpDNS | default('?') }} AutoUpdate={{ _tailscale_prefs_post_json.AutoUpdate | default('?') }}"
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
 
@@ -152,6 +221,7 @@
           - (tailscale_accept_dns | length == 0 or (_tailscale_prefs_post_json.CorpDNS | default(false) | string | lower) == tailscale_accept_dns)
           - (tailscale_auto_update | length == 0 or (((_tailscale_prefs_post_json.AutoUpdate | default({})).Apply if (_tailscale_prefs_post_json.AutoUpdate | default({})) is mapping else _tailscale_prefs_post_json.AutoUpdate | default('')) | default('') | string | lower) == tailscale_auto_update)
       when:
+        - not tailscale_default_daemon_retired | bool
         - not ansible_check_mode
         - tailscale_netfilter_mode | length > 0 or tailscale_accept_dns | length > 0 or tailscale_auto_update | length > 0
 
@@ -160,7 +230,7 @@
       register: _tailscale_status_post
       changed_when: false
       failed_when: false
-      when: tailscale_authkey | length > 0
+      when: tailscale_authkey | length > 0 and not tailscale_default_daemon_retired | bool
 
     - name: Assert Tailscale daemon responded with valid JSON
       ansible.builtin.assert:
@@ -170,7 +240,7 @@
         fail_msg: >-
           Tailscale daemon did not respond to status query after up
           (rc={{ _tailscale_status_post.rc }}).
-      when: tailscale_authkey | length > 0 and not ansible_check_mode
+      when: tailscale_authkey | length > 0 and not ansible_check_mode and not tailscale_default_daemon_retired | bool
 
     - name: Assert Tailscale BackendState is Running
       ansible.builtin.assert:
@@ -180,4 +250,4 @@
           Tailscale BackendState is
           {{ (_tailscale_status_post.stdout | from_json).BackendState }},
           expected Running.
-      when: tailscale_authkey | length > 0 and not ansible_check_mode
+      when: tailscale_authkey | length > 0 and not ansible_check_mode and not tailscale_default_daemon_retired | bool

@@ -30,6 +30,13 @@
 
 github_runner_org: bigler-webapps
 
+# Keep the historical unrestricted sudoers file unless this host explicitly
+# opts into the CI command allowlist. Narrowed with an EMPTY list (the default
+# list) removes the job user's sudoers file entirely (WM-SEC-41, measured: the
+# runner jobs need no sudo). A non-empty list renders exact commands only.
+github_runner_sudo_narrowed: false
+github_runner_sudo_commands: []
+
 # How the CI profile obtains its JIT configuration (WM-SEC-18 C2).
 #   local  — jit-config.sh holds the GitHub App key on this host and calls the API itself (default; the
 #            App variables below are required).
