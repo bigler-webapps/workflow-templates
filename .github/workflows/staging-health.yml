@@ -3,14 +3,14 @@ name: Staging Health Check
 on:
   workflow_call:
     secrets:
-      ts_oauth_client_id:
+      ts_health_oauth_client_id:
         required: false
         description: >
-          Tailscale OAuth client ID (from the repo's staging environment secrets).
+          Tailscale OAuth client ID for a client that can only mint tag:ci-health.
           When absent the Tailnet probe is skipped and the job exits green.
-      ts_oauth_secret:
+      ts_health_oauth_secret:
         required: false
-        description: 'Tailscale OAuth client secret (from the repo''s staging environment secrets).'
+        description: 'Tailscale OAuth client secret for a client that can only mint tag:ci-health.'
     inputs:
       staging-domain:
         description: 'Override staging domain. If empty, reads environments.staging.domains[0] from project.yaml.'
@@ -28,7 +28,7 @@ on:
         type: string
         default: 'tail990d7f.ts.net'
       ssh_user:
-        description: 'SSH user on the staging host. Default matches the biglerconsult.infra deploy_user role.'
+        description: 'Deprecated and ignored. Kept for caller compatibility.'
         type: string
         default: 'deploy'
       ssh_host:
@@ -47,9 +47,9 @@ on:
         default: 10
       runs-on:
         description: >
-          Runner label. Use 'ubuntu-latest' for GitHub-hosted runners (default).
-          For the self-hosted Netcup pool pass a single unique label (e.g. 'netcup').
-          Multi-label JSON arrays are not supported by this input.
+          DEPRECATED and ignored: the probe always runs on a GitHub-hosted runner (ubuntu-latest). On the
+          shared self-hosted runner its tailnet identity would be the runner's single default daemon,
+          shared with concurrent deploy jobs. Kept so existing callers that still pass it keep working.
         type: string
         default: 'ubuntu-latest'
       auth-smoke:
@@ -69,19 +69,11 @@ permissions:
 
 jobs:
   probe:
-    runs-on: ${{ inputs.runs-on }}
-    # Per GitHub Actions docs, `environment:` in a reusable-workflow job uses
-    # the CALLING REPOSITORY's environment (not this repo's). So `staging` here
-    # resolves to the caller's `staging` environment and injects its secrets
-    # (TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET) into this job's secrets context.
-    # Combined with the caller's `secrets: inherit`, this is the mechanism that
-    # makes env-level TS_OAUTH available without explicit secret mapping in each
-    # caller's workflow file.
-    #
-    # IMPORTANT: never create a `staging` environment in the workflow-templates
-    # repo itself — if one exists here with protection rules, all callers'
-    # health gates would be blocked by those rules instead of the caller's.
-    environment: staging
+    # Always GitHub-hosted: on the shared self-hosted runner this job's tailnet identity would be the
+    # runner's single default daemon, shared with concurrent deploy jobs (tag clobbering, WM-SEC-8).
+    runs-on: ubuntu-latest
+    # This job reads repository/organisation secrets only, never an environment,
+    # so a branch-edited caller cannot reach a deploy-capable identity.
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
 
@@ -116,8 +108,8 @@ jobs:
       # `if: env.HAS_TS == 'true'` guards in subsequent steps.
       - name: Map Tailscale credentials
         env:
-          TS_ID: ${{ secrets.ts_oauth_client_id }}
-          TS_SECRET: ${{ secrets.ts_oauth_secret }}
+          TS_ID: ${{ secrets.ts_health_oauth_client_id }}
+          TS_SECRET: ${{ secrets.ts_health_oauth_secret }}
         run: |
           set -euo pipefail
           if [ -n "${TS_ID}" ] && [ -n "${TS_SECRET}" ]; then
@@ -131,19 +123,20 @@ jobs:
       - name: Skip — no Tailscale credentials
         if: env.HAS_TS != 'true'
         run: |
-          echo "Skipped — TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET not found in this"
-          echo "repo's staging environment secrets. Add them via sync-secrets to"
-          echo "enable the Tailnet probe. Job exits green (no false-red)."
+          echo "::warning title=Staging health probe skipped::TS_HEALTH_OAUTH_CLIENT_ID / TS_HEALTH_OAUTH_SECRET not found (repository or organisation secrets). The staging health gate did NOT run for this change."
+          echo "Skipped — TS_HEALTH_OAUTH_CLIENT_ID / TS_HEALTH_OAUTH_SECRET not found."
+          echo "Create the tag:ci-health OAuth client and the organisation secrets (runbook: webapp-management docs/TAILNET_POLICY_RUNBOOK.md) to"
+          echo "enable the Tailnet probe. Job exits green (no false-red), but this is a skipped gate, not a pass."
 
       - name: Ensure tailnet (reuse warm daemon; join only if down)
         if: env.HAS_TS == 'true'
         uses: bigler-webapps/workflow-templates/.github/actions/tailnet-connect@main
         with:
-          ts_oauth_client_id: ${{ secrets.ts_oauth_client_id }}
-          ts_oauth_secret: ${{ secrets.ts_oauth_secret }}
-          ts_tag: tag:ci-deploy
+          ts_oauth_client_id: ${{ secrets.ts_health_oauth_client_id }}
+          ts_oauth_secret: ${{ secrets.ts_health_oauth_secret }}
+          ts_tag: tag:ci-health
 
-      - name: Resolve Tailscale SSH host
+      - name: Resolve staging TAILNET HOST NAME
         if: env.HAS_TS == 'true'
         env:
           OVERRIDE_HOST: ${{ inputs.ssh_host }}
@@ -169,34 +162,40 @@ jobs:
           fi
           printf 'TS_HOST=%s\n' "${TS_HOST}" >> "$GITHUB_ENV"
 
-      - name: Pre-flight SSH check
+      - name: Resolve staging tailnet IPv4
         if: env.HAS_TS == 'true'
-        env:
-          SSH_USER: ${{ inputs.ssh_user }}
         run: |
           set -euo pipefail
-          echo "→ ssh ${SSH_USER}@${TS_HOST} true"
-          if ! ssh \
-              -o StrictHostKeyChecking=accept-new \
-              -o BatchMode=yes \
-              -o ConnectTimeout=15 \
-              "${SSH_USER}@${TS_HOST}" true; then
-            echo "❌ Tailscale-SSH pre-flight failed."
-            echo "   Common causes:"
-            echo "   - Tailnet ACL missing ssh rule: tag:ci-deploy → ${TS_HOST} as ${SSH_USER}"
-            echo "   - tailscaled not started with --ssh on the target host"
-            echo "   - Host not joined to tailnet (${TS_HOST} not reachable)"
+          ts_ip() {
+            tailscale ip -4 "$TS_HOST" 2>/dev/null || sudo -n tailscale ip -4 "$TS_HOST" 2>/dev/null
+          }
+          TS_IP=""
+          for attempt in $(seq 1 5); do
+            TS_IP=$(ts_ip | head -n1 | tr -d '\r' || true)
+            if [ -n "$TS_IP" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "Waiting for tailnet IPv4 for ${TS_HOST} (${attempt}/5)..."
+              sleep 2
+            fi
+          done
+          if [ -z "$TS_IP" ]; then
+            echo "❌ Could not resolve a tailnet IPv4 address for ${TS_HOST}."
             exit 1
           fi
-          echo "✅ Tailscale-SSH reachable: ${SSH_USER}@${TS_HOST}"
+          if ! [[ "$TS_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "❌ Invalid IPv4 address returned for ${TS_HOST}: ${TS_IP}"
+            exit 1
+          fi
+          printf 'TS_IP=%s\n' "$TS_IP" >> "$GITHUB_ENV"
+          echo "✅ Resolved ${TS_HOST} to ${TS_IP}"
 
-      # Probes the origin (Traefik → App) via SSH+curl on the staging server.
-      # Curl runs *on the remote*, hitting Traefik's HTTPS listener via
-      # --resolve <domain>:443:127.0.0.1 so the request carries the real domain
-      # as TLS SNI *and* Host — Traefik routes HTTPS by SNI, so "localhost" would
-      # not match any router. 127.0.0.1 also forces IPv4 (localhost resolves to
-      # ::1 first, where Traefik does not listen → curl returns 000). -k skips
-      # cert verification. Bypasses Cloudflare — correct for a pre-promotion gate.
+      # Probe the origin (Traefik → App) directly over the tailnet on HTTPS.
+      # --resolve directs the real domain to the staging tailnet IPv4 while
+      # preserving its TLS SNI and Host header. -k is required because the
+      # origin presents an origin certificate for this domain. Bypasses
+      # Cloudflare — correct for a pre-promotion gate.
       - name: Probe /api/healthz via Tailnet
         if: env.HAS_TS == 'true'
         env:
@@ -204,11 +203,10 @@ jobs:
           HEALTH_PATH: ${{ inputs.health-path }}
           MAX_RETRIES: ${{ inputs.max-retries }}
           RETRY_INTERVAL: ${{ inputs.retry-interval }}
-          SSH_USER: ${{ inputs.ssh_user }}
         run: |
           set -euo pipefail
-          echo "Probing origin via SSH: ${SSH_USER}@${TS_HOST}"
-          echo "Remote curl target:  https://${DOMAIN}${HEALTH_PATH}  (--resolve ${DOMAIN}:443:127.0.0.1)"
+          echo "Probing origin over tailnet: ${TS_HOST} (${TS_IP})"
+          echo "Curl target:         https://${DOMAIN}${HEALTH_PATH}  (--resolve ${DOMAIN}:443:${TS_IP})"
           echo "Strategy:            up to ${MAX_RETRIES} attempts, ${RETRY_INTERVAL}s between"
           echo ""
 
@@ -217,18 +215,9 @@ jobs:
           for attempt in $(seq 1 "${MAX_RETRIES}"); do
             printf '── Attempt %s/%s ──\n' "${attempt}" "${MAX_RETRIES}"
 
-            # Run curl on the remote; capture stdout (body + http_code) locally.
-            # ${DOMAIN} and ${HEALTH_PATH} are interpolated by the LOCAL shell
-            # inside the double-quoted SSH argument before sending to remote.
-            # Single quotes around -w format and URL are processed by the REMOTE shell.
-            response=$(ssh \
-              -o StrictHostKeyChecking=accept-new \
-              -o BatchMode=yes \
-              -o ConnectTimeout=15 \
-              "${SSH_USER}@${TS_HOST}" \
-              "curl -s -k --max-time 15 -w '\n%{http_code}' \
-                --resolve '${DOMAIN}:443:127.0.0.1' \
-                'https://${DOMAIN}${HEALTH_PATH}'" 2>/dev/null || true)
+            response=$(curl -s -k --max-time 15 -w '\n%{http_code}' \
+              --resolve "${DOMAIN}:443:${TS_IP}" \
+              "https://${DOMAIN}${HEALTH_PATH}" 2>/dev/null || true)
 
             last_body=$(printf '%s' "${response}" | sed '$d')
             last_code=$(printf '%s' "${response}" | tail -n1)

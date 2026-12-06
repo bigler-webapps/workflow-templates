@@ -17,3 +17,6 @@ tests:
   base-role:
     command: python -m pytest -q -p no:cacheprovider ansible/roles/base/tests
     cwd: .
+  staging-health:
+    command: python -m pytest -q -p no:cacheprovider .github/scripts/test_staging_health_probe.py .github/scripts/test_staging_health_auth_smoke.py
+    cwd: .
