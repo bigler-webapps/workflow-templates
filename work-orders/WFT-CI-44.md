@@ -98,3 +98,10 @@ Adopted the pre-existing uncommitted diff (staging-health.yml, test_staging_heal
 - Review round 1 (infra lane): envelope, regression, duplication, tests, sec_review on gpt-6.1-terra / gpt-6-luna. 4 raised, 1 accepted (tests: tailscale stub ignored its arguments; fixed, test-only, self-checked, joins landing). Rejected: envelope runs-on (deliberate, see above), regression skipped-gate window (by design, mitigated by landing after operator steps). sec_review: none.
 
 Part B: accurate (Part B was filled by the Orchestrator-side handover; no errors found).
+
+### Update 2026-12-06 (landing and proof)
+
+- Landed: 6398797, 23686d2 (c3bc365 pushed along). Operator steps done; cockpit proof run 47634756015 SKIPPED the probe: the org is on the Free plan and its callers are private repos, so organisation secrets never reach them (organization-secrets total_count 0).
+- Envelope deviation: organisation secrets were tried first; the secrets are instead declared per caller in secrets.yaml (`target_scope: repo`, `exclude_from_env: true`, source `proton://webapp-management/ci-tokens/ts_health_oauth_*`) and synced with `sync-secrets` (repository secrets reach the job through `secrets: inherit`). Per-repo stubs, Tier 1, landed on develop: CP-CI-9 (cockpit), KIRA-CI-8, GUS-CI-9 (Gustav), PG-CI-26 (Photogallery), MAANA-CI-13, HRAM-CI-34, SPX-CI-9 (spesix), WSG-CI-8 (webshop-guenter), CIN-CI-14 (Cinevia). The organisation secrets may stay.
+- Proof: cockpit run 47635764226 (workflow_dispatch, main) green with the probe actually executed: Ensure tailnet as tag:ci-health, Resolve staging tailnet IPv4, Probe /api/healthz via Tailnet all success, Skip step skipped.
+- Open: hosted tag:ci-health runs of the other eight callers (spesix, webshop-guenter and Cinevia also wait for their staging-health.yml repoint, uncommitted in their trees).
