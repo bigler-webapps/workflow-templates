@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "wo": "WFT-INF-4",
+  "criteria": [
+    {
+      "id": "WM-SEC-42-T1",
+      "type": "T",
+      "scope": "restic-floor"
+    }
+  ]
+}
