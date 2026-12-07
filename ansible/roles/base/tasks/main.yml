@@ -42,11 +42,10 @@
     # one hour instead of "until an operator notices".
     #
     # These packages are still upgraded, just somewhere that tolerates losing
-    # the session: the weekly `maintenance` workflow runs apt detached
-    # (setsid nohup + marker-file polling with reconnect tolerance, see
-    # .github/actions/maintenance/action.yml), and the CI runner has its own
-    # local `runner-os-maintenance.timer`. Neither path goes through Ansible,
-    # so neither is affected by this hold.
+    # the session: each host runs its own host-local `host-maintenance.timer`
+    # (webapp-management role `host_maintenance`, WM-INF-230), and the CI runner
+    # has its own `runner-os-maintenance.timer`. Neither path goes through
+    # Ansible's apt module, so neither is affected by this hold.
     - name: Apt update and upgrade, excluding transport-critical packages
       block:
         # dpkg_selections on a package that is not installed would report a

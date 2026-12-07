@@ -1,4 +1,4 @@
-"""Executable tests for the fixed deploy and maintenance recovery callers."""
+"""Executable tests for the fixed deploy and restore recovery callers."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ SCRIPTS = ROOT / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import guarded_deploy
-import guarded_maintenance
 
 
 class FakeGuard:
@@ -253,76 +252,6 @@ class DeployCallerTests(unittest.TestCase):
             run.assert_not_called()
 
 
-class MaintenanceCallerTests(unittest.TestCase):
-    def test_apt_commands_keep_the_all_project_guard_for_the_whole_lifecycle(self):
-        recovery = FakeRecovery()
-        calls = []
-        apt_list_calls = 0
-
-        def run(argv, **kwargs):
-            nonlocal apt_list_calls
-            active = recovery.events and recovery.events[-1][0] != "exit"
-            calls.append((list(argv), kwargs, active))
-            if "list" in argv:
-                apt_list_calls += 1
-                output = "Listing...\npackage/stable 2 amd64 [upgradable from: 1]\n" if apt_list_calls == 1 else "Listing...\n"
-                return subprocess.CompletedProcess(argv, 0, stdout=output)
-            return subprocess.CompletedProcess(argv, 0, stdout="")
-
-        with mock.patch.object(guarded_maintenance, "_load_recovery", return_value=recovery), \
-             mock.patch.object(guarded_maintenance.subprocess, "run", side_effect=run):
-            guarded_maintenance.run("apt", contract_required=True)
-
-        self.assertEqual(recovery.events, [("enter", None), ("exit", None)])
-        self.assertTrue(calls)
-        self.assertTrue(all(active for _, _, active in calls))
-        self.assertTrue(all(kwargs.get("pass_fds") == (FakeGuard.fd,) for _, kwargs, _ in calls))
-        self.assertEqual(calls[0][0][-3:], ["apt-get", "update", "-y"])
-
-    def test_missing_required_contract_fails_closed(self):
-        with mock.patch.object(guarded_maintenance, "_load_recovery", return_value=None), \
-             mock.patch.object(guarded_maintenance, "_run") as run:
-            with self.assertRaises(guarded_maintenance.MaintenanceError):
-                guarded_maintenance.run("apt", contract_required=True)
-            run.assert_not_called()
-
-    def test_optional_inventory_without_contract_is_the_only_unlocked_maintenance_path(self):
-        calls = []
-
-        def run(argv, **kwargs):
-            calls.append((list(argv), kwargs))
-            return subprocess.CompletedProcess(argv, 0, stdout="Listing...\n")
-
-        with mock.patch.object(guarded_maintenance, "_load_recovery", return_value=None), \
-             mock.patch.object(guarded_maintenance, "_run", side_effect=run):
-            guarded_maintenance.run("apt", contract_required=False)
-        self.assertTrue(calls)
-        self.assertTrue(all("pass_fds" not in kwargs for _, kwargs in calls))
-
-    def test_reboot_request_is_fixed_and_retains_guard_until_shutdown(self):
-        recovery = FakeRecovery()
-        status_dir = Path(tempfile.mkdtemp(prefix="guarded-reboot-"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(status_dir, ignore_errors=True))
-        calls = []
-
-        def run(argv, **kwargs):
-            calls.append((list(argv), kwargs, recovery.events[-1][0] != "exit"))
-            return subprocess.CompletedProcess(argv, 0)
-
-        with mock.patch.object(guarded_maintenance, "_load_recovery", return_value=recovery), \
-             mock.patch.object(guarded_maintenance.subprocess, "run", side_effect=run), \
-             mock.patch.object(guarded_maintenance.time, "sleep", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                guarded_maintenance.run("reboot", contract_required=True, status_dir=status_dir)
-
-        self.assertEqual(calls[0][0][-2:], ["systemctl", "reboot"])
-        self.assertEqual(calls[0][1].get("pass_fds"), (FakeGuard.fd,))
-        self.assertTrue(calls[0][2])
-        self.assertTrue((status_dir / "guard-acquired").exists())
-        self.assertTrue((status_dir / "reboot-requested").exists())
-        self.assertFalse((status_dir / "reboot-failed").exists())
-
-
 class ActionAdoptionTests(unittest.TestCase):
     def test_restore_callers_ship_module_and_use_transaction_owned_finalization(self):
         restore = (ROOT / ".github/actions/restore/action.yml").read_text(encoding="utf-8")
@@ -340,16 +269,17 @@ class ActionAdoptionTests(unittest.TestCase):
         self.assertNotIn('docker compose up -d', cross)
         self.assertIn('required: true', cross.split('recovery_source:', 1)[1].split('ssh_host:', 1)[0])
 
-    def test_maintenance_action_requires_contract_by_default_and_verifies_reboot(self):
-        action = (ROOT / ".github/actions/maintenance/action.yml").read_text(encoding="utf-8")
-        self.assertIn("recovery_contract_required:", action)
-        self.assertIn("default: 'true'", action)
-        self.assertIn("--contract-required", action)
-        self.assertIn("reboot-requested", action)
-        self.assertIn("boot_id_before=$BOOT_ID_BEFORE", action)
-        self.assertIn('"$BOOT_ID_AFTER" != "$BOOT_ID_BEFORE"', action)
-        trigger = action.split("Trigger reboot", 1)[1].split("Wait for host", 1)[0]
-        self.assertNotIn("|| true", trigger)
+    def test_host_maintenance_composite_and_script_are_retired(self):
+        # WM-INF-230: host maintenance is host-local (webapp-management role host_maintenance).
+        action, script = "maintenance", "guarded_" + "maintenance"
+        self.assertFalse((ROOT / ".github/actions" / action).exists())
+        self.assertFalse((ROOT / ".github/scripts" / f"{script}.py").exists())
+        needles = (f"actions/{action}", script)  # built here so this file does not match itself
+        for path in (ROOT / ".github").rglob("*"):
+            if path.is_file() and path.suffix in (".py", ".yml", ".yaml", ".md", ".sh"):
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                for needle in needles:
+                    self.assertNotIn(needle, text, f"{path} still references {needle}")
 
 
 if __name__ == "__main__":
