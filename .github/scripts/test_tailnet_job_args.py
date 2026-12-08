@@ -25,7 +25,7 @@ def test_deploy_app_reads_optional_args_before_join_and_passes_them_to_action():
 
 
 def test_all_nested_consumers_pin_v2_15_and_old_pin_is_gone():
-    expected = {"backup", "deploy-traefik", "janitor", "maintenance", "register-kuma-monitors", "restic-check-local", "restore-dest-import", "restore", "sync-kuma-notifications"}
+    expected = {"backup", "deploy-traefik", "janitor", "maintenance", "register-kuma-monitors", "restic-check-local", "sync-kuma-notifications"}
     found = set()
     for path in (ROOT / ".github/actions").glob("*/action.yml"):
         text = path.read_text(encoding="utf-8")

@@ -15,8 +15,6 @@ CASES = [
     ("backup", "verify_backup.py", ("RESTIC_PASSWORD", "B2_KEY_ID", "B2_APP_KEY")),
     ("backup", "SYNC COMPLETED SUCCESSFULLY", ("RESTIC_PASSWORD", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")),
     ("restic-check-local", "restic check --read-data", ("RESTIC_PASSWORD",)),
-    ("restore", "restore.py", ("RESTIC_PASSWORD", "B2_KEY_ID", "B2_APP_KEY")),
-    ("restore-dest-import", "openssl enc -d", ("ENC_PASS",)),
 ]
 SECRET_NAMES = ("RESTIC_PASSWORD", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "B2_KEY_ID", "B2_APP_KEY", "ENC_PASS", "PASSPHRASE")
 
@@ -69,10 +67,3 @@ def test_backup_tee_pipeline_reports_the_ssh_exit_code():
                 if "      run: |" in s and "backup.py" in s and "tee " in s)
     assert "RC=${PIPESTATUS[1]}" in step
     assert "PIPESTATUS[0]" not in step
-
-
-def test_runner_only_actions_do_not_invoke_ssh():
-    for name in ("restic-init", "restore-source-export", "restic-check-b2"):
-        for step in actions()[name]:
-            if "      run: |" in step:
-                assert not re.search(r"(?m)^\s*ssh\s", run_block(step)), name

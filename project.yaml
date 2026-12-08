@@ -4,7 +4,7 @@ tests:
     cwd: .
   restic-floor:
     runner: wsl
-    command: python3 -m pytest -q -p no:cacheprovider .github/scripts/test_restic_floor_actions.py .github/scripts/test_restic_ssh_credential_transport.py
+    command: python3 -m pytest -q -p no:cacheprovider .github/scripts/test_restic_floor_actions.py .github/scripts/test_restic_ssh_credential_transport.py .github/scripts/test_no_restic_secrets_in_actions.py
     cwd: .
   release-actions:
     runner: wsl

@@ -47,7 +47,6 @@ This pattern is required because reusable workflows (`uses: org/repo/.github/wor
 | `actions/deploy-app` | Deploy a Django/React app via rsync + Docker |
 | `actions/deploy-traefik` | Deploy Traefik infrastructure stack |
 | `actions/backup` | Backup + verify + optional staging sync (Restic to B2) |
-| `actions/restore` | Restore app DB to staging from Restic |
 | `actions/janitor` | Monthly Docker prune + disk report |
 
 ## Calling repo requirements
@@ -63,4 +62,4 @@ Each infra repo that calls these actions must provide:
 
 Runtime ops scripts live in
 [bigler-webapps/webapp-ops-scripts](https://github.com/bigler-webapps/webapp-ops-scripts).
-The `actions/backup`, `actions/restore`, and `actions/janitor` actions expect them checked out at a path provided via the `ops_scripts_path` input (default `ops-scripts`).
+The `actions/backup` and `actions/janitor` actions expect them checked out at a path provided via the `ops_scripts_path` input (default `ops-scripts`).

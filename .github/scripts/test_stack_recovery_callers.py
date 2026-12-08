@@ -253,21 +253,11 @@ class DeployCallerTests(unittest.TestCase):
 
 
 class ActionAdoptionTests(unittest.TestCase):
-    def test_restore_callers_ship_module_and_use_transaction_owned_finalization(self):
-        restore = (ROOT / ".github/actions/restore/action.yml").read_text(encoding="utf-8")
-        cross = (ROOT / ".github/actions/restore-dest-import/action.yml").read_text(encoding="utf-8")
-        self.assertIn('stack_recovery.py missing; recovery contract is required', restore)
-        self.assertIn('IDENTITY_HASH="$(printf', restore)
-        self.assertIn('"$APP_NAME" "$SSH_HOST" "$TARGET_ENV" "$RECOVERY_SOURCE" | sha256sum', restore)
-        self.assertIn('--operation-id "$RECOVERY_OPERATION_ID"', restore)
-        self.assertIn('--recovery-source "$RECOVERY_SOURCE"', restore)
-        self.assertIn('"${OPS_SCRIPTS_PATH}/stack_recovery.py"', cross)
-        self.assertIn('IDENTITY_HASH="$(printf', cross)
-        self.assertIn('"$DEST_TARGET" "$DEST_SUBTARGET" "$RECOVERY_SOURCE" | sha256sum', cross)
-        self.assertIn('--operation-id "$RECOVERY_OPERATION_ID"', cross)
-        self.assertIn('--recovery-source "$RECOVERY_SOURCE"', cross)
-        self.assertNotIn('docker compose up -d', cross)
-        self.assertIn('required: true', cross.split('recovery_source:', 1)[1].split('ssh_host:', 1)[0])
+    def test_restore_composites_are_retired(self):
+        # WM-INF-234: manual restores run on ops (agent_apply restore verbs); no restore composite remains.
+        for action in ("restore", "restore-source-export", "restore-dest-import"):
+            self.assertFalse((ROOT / ".github/actions" / action).exists(), action)
+        self.assertFalse((ROOT / ".github/workflows/restore-cross-server.yml").exists())
 
     def test_host_maintenance_composite_and_script_are_retired(self):
         # WM-INF-230: host maintenance is host-local (webapp-management role host_maintenance).
