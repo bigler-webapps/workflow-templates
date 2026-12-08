@@ -10,7 +10,7 @@ After this WO the composite actions `restore`, `restore-source-export`, `restore
 
 ### Scope and non-goals
 
-In scope: delete the five composite actions and the tests that exist only for them (or reduce those tests to what remains), and add a guard test that fails when any workflow or composite action under `.github/` references a `RESTIC_` or `B2_` secret or input name. A release tag (Orchestrator) and the callers' pin bump (Orchestrator, in webapp-management and webapp-management-template) follow.
+In scope: delete the reusable workflow `.github/workflows/restore-cross-server.yml` (WM-INF-234 requirement 4: deleted without replacement; its only consumers are two of the five actions, so it cannot stay), delete the five composite actions and the tests that exist only for them (or reduce those tests to what remains), and add a guard test that fails when any workflow or composite action under `.github/` references a `RESTIC_` or `B2_` secret or input name. A release tag (Orchestrator) and the callers' pin bump (Orchestrator, in webapp-management and webapp-management-template) follow.
 
 Not in scope: the `backup` and `restic-check-local` composites (named by WM-INF-227 and WM-SEC-42, not by WM-INF-234 requirement 5; if they still read `RESTIC_` or `B2_` names when this WO starts, the guard test lists them as a named, dated exception owned by those WOs), backup schedule, retention, any other composite logic.
 
@@ -24,9 +24,11 @@ One guard test file, named by behaviour, in an existing scope of `project.yaml`:
 
 ## B. Implementation map
 
-- Actions to delete: `.github/actions/restore/`, `.github/actions/restore-source-export/`, `.github/actions/restore-dest-import/`, `.github/actions/restic-init/`, `.github/actions/restic-check-b2/`.
-- Tests referencing them: `.github/scripts/test_restic_check_actions.py` (loads `restic-check-b2`, keep the local-action part), plus any restic-floor test that loads a deleted action (search by the action names).
-- New guard test: one file under `.github/scripts/`, added to the matching `project.yaml` test scope.
+- Actions to delete: `.github/actions/restore/`, `.github/actions/restore-source-export/`, `.github/actions/restore-dest-import/`, `.github/actions/restic-init/`, `.github/actions/restic-check-b2/`. Also delete the reusable workflow `.github/workflows/restore-cross-server.yml`: it is the only consumer of source-export and dest-import, no replacement (WM-INF-234 Envelope).
+- Tests: delete `test_restore_source_export.py`; edit `test_restic_check_actions.py` (keep the local-action part), `test_restic_floor_actions.py` (drop the `restic-check-b2` case), `test_restic_ssh_credential_transport.py` (drop restic-init, restore-source-export, restic-check-b2, restore-dest-import), `test_stack_recovery_callers.py` (restore and restore-dest-import reads near line 257), `test_tailnet_job_args.py` (expected set loses `restore-dest-import` and `restore`).
+- Keep `backup` and `restic-check-local` (WM-INF-227 and WM-SEC-42); the guard names them as the only exceptions.
+- Docs: `README.md` row `actions/restore` and line 66; add a CHANGELOG entry; no version or pin edits.
+- New guard test: one file under `.github/scripts/`, added to the matching `project.yaml` test scope (the restic scope at line 7).
 - Do not edit callers, tags or README versions; the Orchestrator owns release and pins.
 - Secrets and `.env`: never read; tests use synthetic values only.
 
@@ -72,3 +74,10 @@ Dispatch only after the precondition holds. Review per Tier 3 infra lane. Releas
 Gate #1 approved by the operator 2026-12-07 as requirement 5 of WM-INF-234 (webapp-management@e3e7c148); this pointer stub created by the Orchestrator of WM-INF-234 as that Envelope requires.
 
 ## Completion
+
+- Implementer codex/gpt-6.1-terra (medium) ended BLOCKED with no changes: a workspace hook rejected its edit script. The Orchestrator wrote the change directly (fallback), reviewed independently.
+- Built: five composite actions and `restore-cross-server.yml` deleted, `test_restore_source_export.py` deleted, four tests reduced to what remains, README row and line, CHANGELOG entry under Unreleased, new guard `test_no_restic_secrets_in_actions.py` in the `restic-floor` scope. The guard pins the exact credential names of the two exceptions (`backup`, `restic-check-local`, owners WM-INF-227 and WM-SEC-42) and fails on a new name, a gone file or a pinned name no longer used; it reads full names only, so deploy-app's `B2_`/`RESTIC_` env scrub filter is not a credential read.
+- Review rounds 1 and 2 (infra lane, five lenses). Round 1: envelope blocker (the workflow deletion is not in Part A) rejected, WM-INF-234 requirement 4 already says it is deleted without replacement, Part A now states it; accepted and fixed: exceptions pinned to exact names, guard tested against synthetic files outside the exceptions. Round 2: envelope defect (a no-install test goes beyond the credential guard) fixed by keeping the original floor-guard intent, tests defect (inventory could shrink unnoticed) fixed by asserting both folders and both exceptions. regression, duplication, sec_review: no findings in either round.
+- Tests: `restic-floor` 12 green after the last fix; the other six scopes green on the tree before the last two test-only edits (app-ci-e2e 113, release-actions 51, prebuilt-target 258, base-role 13, runner-roles 223, staging-health 24).
+- Part B: errors: it missed the reusable workflow `restore-cross-server.yml`, the tests `test_restic_floor_actions.py`, `test_stack_recovery_callers.py` and `test_tailnet_job_args.py`, and that no restic installer remains for the floor test; found by the Orchestrator while mapping.
+- Not done: release tag and the callers' pin bump (webapp-management, webapp-management-template); Infra is told before either.
