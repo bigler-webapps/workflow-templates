@@ -102,3 +102,18 @@ Register via `wo.py`; one landing commit on `main`; Completion with the reader c
 Gate #1 approved by the operator 2026-12-10 (WS-GOV Expertenchat on the desktop: "Ja, starten" to "Gate #1 freigeben und Orchestrator starten?"; implemented through a fresh Orchestrator session).
 
 ## Completion
+
+Tier 3, infra lane, implemented directly by the Orchestrator (one-value change, documented small-change exception). Change: `retention-days: 14` on the `Upload E2E capture artifact` step in `.github/workflows/app-ci.yml`; the failure upload keeps 7 days; no other upload touched. Structural test `test_capture_artifact_expires_after_fourteen_days_and_failure_artifact_keeps_seven` plus mutation case `test_assertion_fails_if_capture_artifact_loses_or_changes_its_retention` (removed value and 90 both make the assertion raise) in `test_app_ci_e2e_job.py`.
+
+**Reader check (read only).** No estate process reads an `e2e-capture-*` artifact older than 14 days. `promotion` P4 reads the promotion PR run's own `e2e-capture-*` artifact (fresh, produced by that PR run) and compares against the release asset `capture-baseline-*`, which is a release asset and not an Actions artifact, so it is unaffected. `adopt-e2e-harness` only mentions the artifact in the rollout check of a freshly produced run. No script under `.claude/scripts/` and no workflow in the workspace downloads an `e2e-capture-*` artifact (the only `gh run download` is the weekly-pr-followup `renovate-plan-*` artifact). Cinevia's `ci.yml` and `kira` `ci.yml` only pass `e2e-capture-gate`; one Cinevia judgement file quotes a run ID as provenance text. Consequence for promotion: a PR run older than 14 days must be rerun before Gate #3 (WO risk already names this).
+
+**Observation.** `e2e-upload-artifacts` defaults to false in `app-ci.yml`; at landing only bigler-consult (proof_artifacts), Gustav, jg-ferien and Photogallery opt in. The Cinevia captures from October and November predate that opt-in, so the 14-day retention prevents re-growth for the four opting-in apps; it does not remove existing artifacts.
+
+**Evidence.**
+- `tests.py --repo workflow-templates --scope app-ci-e2e --wo WFT-CI-65`: PASS, 115 tests, 0 failures (2 skipped, bash-gated), covering the e2e job, stack, reporting and job-selection suites. `test_app_ci_security_gates.py`: 17 OK.
+- Live proof: `ci-test/WFT-CI-65` in `workflow-templates` (commit 57f8c82) and in `bigler-consult` (commit 2f884da, caller pointing at `app-ci.yml@ci-test/WFT-CI-65`, built with plumbing so no local branch moved). Dispatch `ci.yml` with `e2e=true`, `proof_artifacts=true`: run 48519907396, conclusion success (all six jobs). Artifact `e2e-capture-48519907396-1`: created 2026-12-10T10:05:50Z, `expires_at` 2026-12-24T10:05:48Z (14 days).
+- `ci-proof.py push` refused the workflow change (agent-written workflow code), so the ref push was a direct `git push origin HEAD:refs/heads/ci-test/WFT-CI-65`, confirmed through the hook prompt.
+
+**Review.** Round 1 (hosted OpenAI, `review-lenses.py --infra`): envelope, regression, duplication, tests, sec_review. 1 raised, 1 accepted (defect, envelope): the mutation test did not run the structural assertion against the mutated workflow. Fixed by extracting `assert_artifact_retention` and asserting `AssertionError` on both mutations; the fix is a test-only mechanical correction of a reviewed finding, re-run green, no second round. regression, duplication, tests, sec_review: no findings (the sec lens confirms no other upload or retention changed).
+
+Part B: accurate
