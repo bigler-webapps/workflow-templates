@@ -1100,6 +1100,20 @@ class WftCi37CaptureGateTests(unittest.TestCase):
         self.assertEqual(parsed_upload["with"]["name"], "e2e-capture-${{ github.run_id }}-${{ github.run_attempt }}")
         self.assertEqual(parsed_upload["with"]["path"], "${{ inputs.frontend-path }}/${{ inputs.e2e-capture-output-path }}")
 
+    def assert_artifact_retention(self, steps):
+        self.assertEqual(find_step(steps, "Upload E2E capture artifact")["with"].get("retention-days"), 14)
+        self.assertEqual(find_step(steps, "Upload E2E failure artifacts")["with"].get("retention-days"), 7)
+
+    def test_capture_artifact_expires_after_fourteen_days_and_failure_artifact_keeps_seven(self):
+        self.assert_artifact_retention(load_e2e_steps())
+
+    def test_assertion_fails_if_capture_artifact_loses_or_changes_its_retention(self):
+        for replacement in ("", "          retention-days: 90\n"):
+            mutated_text = CI_WORKFLOW.replace("          retention-days: 14\n", replacement, 1)
+            self.assertNotEqual(mutated_text, CI_WORKFLOW, "fixture setup did not match live capture retention line")
+            with self.assertRaises(AssertionError):
+                self.assert_artifact_retention(load_e2e_steps(mutated_text))
+
     @unittest.skipIf(CAPTURE_BASH is None, "requires bash")
     def test_extracted_capture_shell_honors_gate_for_all_failure_modes(self):
         capture_step = step_body(E2E_JOB, "Capture E2E screens and report")
