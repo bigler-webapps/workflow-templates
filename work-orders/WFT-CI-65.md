@@ -99,6 +99,6 @@ Register via `wo.py`; one landing commit on `main`; Completion with the reader c
 
 ## Gate record
 
-(pending: Gate #1 not yet given)
+Gate #1 approved by the operator 2026-12-10 (WS-GOV Expertenchat on the desktop: "Ja, starten" to "Gate #1 freigeben und Orchestrator starten?"; implemented through a fresh Orchestrator session).
 
 ## Completion
