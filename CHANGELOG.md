@@ -6,15 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Consumers should pin composite-action `uses:` references to a released
-tag, not `@main`. The current stable tag is documented below.
+tag, not `@main`. The current stable tag is v2.22.0.
 
 ---
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-10
+
 ### Added
 
-- Release images include the verified build commit in `APP_GIT_SHA` and the OCI revision label (WFT-CI-66; next minor release 2.21.0).
+- Release images include the verified build commit in `APP_GIT_SHA` and the OCI revision label (WFT-CI-66).
 
 ### Removed
 
