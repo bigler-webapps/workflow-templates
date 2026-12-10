@@ -12,6 +12,10 @@ tag, not `@main`. The current stable tag is documented below.
 
 ## [Unreleased]
 
+### Added
+
+- Release images include the verified build commit in `APP_GIT_SHA` and the OCI revision label (WFT-CI-66; next minor release 2.21.0).
+
 ### Removed
 
 - Composite actions `restore`, `restore-source-export`, `restore-dest-import`, `restic-init` and `restic-check-b2`, and the reusable workflow `restore-cross-server.yml` (WFT-INF-5, WM-INF-234). Manual restores, the restic repository init and the B2 check run on ops; a move between hosts uses the break-glass path. Callers pinned to an earlier tag keep working; a caller moving to the next release must drop these uses first. A guard test fails when a workflow or action names `RESTIC_` or `B2_` credentials, except `backup` and `restic-check-local` (WM-INF-227, WM-SEC-42).

@@ -488,7 +488,7 @@ elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[
         def command(args, **kwargs):
             if args[:2] == ["docker","build"]:
                 control = Path(args[args.index("-f")+1])
-                self.assertEqual(control.read_bytes(), source)
+                self.assertEqual(control.read_bytes(), source + f"ENV APP_GIT_SHA={SHA}\n".encode())
                 rules = Path(str(control)+".dockerignore").read_text(encoding="utf-8").splitlines()
                 self.assertEqual(rules[:2], ["node_modules", "!.env*"])
                 self.assertEqual(rules[-16:], [".env*", "**/.env*", ".ssh", "**/.ssh", ".secrets", "**/.secrets", "*.pem", "**/*.pem", "*.key", "**/*.key", "id_rsa*", "**/id_rsa*", "id_ed25519*", "**/id_ed25519*", ".git", "**/.git"])

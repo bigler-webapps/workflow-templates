@@ -107,10 +107,70 @@ class MultiImageProducerTests(unittest.TestCase):
             self.assertNotIn(secret.encode(), written)
             self.assertNotIn(secret, stdout.getvalue() + stderr.getvalue())
 
+    def _checked_builds(self, mutate=None):
+        """Run produce with a stub asserting each build's Dockerfile copy and revision label.
+
+        `mutate` rewrites the build argv/copy first, so a dropped line or label must trip the checks."""
+        sources = [Path("backend/Dockerfile"), Path("java_backend/Dockerfile")]
+        originals = [path.read_bytes() for path in sources]
+        stub = PerImageStub()
+        seen = []
+
+        def check_build(argv, **kwargs):
+            if argv[:2] == ["docker", "build"]:
+                index = len(seen)
+                control = Path(argv[argv.index("-f") + 1])
+                if mutate:
+                    argv = mutate(argv, control)
+                content = control.read_bytes()
+                self.assertEqual(content, originals[index] + f"ENV APP_GIT_SHA={SHA}\n".encode())
+                labels = [argv[i + 1] for i, value in enumerate(argv) if value == "--label"]
+                self.assertIn(f"org.opencontainers.image.revision={SHA}", labels)
+                seen.append(content)
+            return stub(argv, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            release_build.produce(context(RELEASE_ADDITIONAL_IMAGES=json.dumps(SPEC)),
+                                  output_dir=Path(directory) / "release-output", run=check_build)
+        return stub, seen, sources, originals
+
     def test_every_build_gets_its_own_protected_dockerfile_copy(self):
-        stub, *_ = self.produce()
+        stub, seen, sources, originals = self._checked_builds()
         files = [call[0][call[0].index("-f") + 1] for call in stub.calls if call[0][:2] == ["docker", "build"]]
         self.assertEqual([Path(name).name for name in files], ["Release.Dockerfile", "Release.java.Dockerfile"])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([path.read_bytes() for path in sources], originals)
+
+    def test_missing_env_line_or_revision_label_is_detected(self):
+        def drop_line(argv, control):
+            control.write_bytes(control.read_bytes().replace(f"ENV APP_GIT_SHA={SHA}\n".encode(), b""))
+            return argv
+
+        def drop_label(argv, control):
+            return [part for part in argv if part != f"org.opencontainers.image.revision={SHA}"]
+
+        for mutate in (drop_line, drop_label):
+            # produce reports any failing build step as its fixed error code, so the tripped check surfaces as that.
+            with self.subTest(mutation=mutate.__name__), self.assertRaises(release_build.ReleaseBuildError) as caught:
+                self._checked_builds(mutate)
+            self.assertEqual((str(caught.exception), caught.exception.stage), ("release_production_failed", "docker_build"))
+
+    def test_unfinished_final_instruction_fails_for_each_image(self):
+        for filename in ("backend/Dockerfile", "java_backend/Dockerfile"):
+            for ending in (b"\\", b"`"):
+                with self.subTest(filename=filename, ending=ending):
+                    path = Path(filename)
+                    original = path.read_bytes()
+                    try:
+                        path.write_bytes(b"FROM scratch\nRUN echo hello " + ending + b"\n# comment\n")
+                        with tempfile.TemporaryDirectory() as directory:
+                            with self.assertRaises(release_build.ReleaseBuildError) as caught:
+                                release_build.produce(context(RELEASE_ADDITIONAL_IMAGES=json.dumps(SPEC)),
+                                                      output_dir=Path(directory) / "output", run=PerImageStub())
+                        self.assertEqual((str(caught.exception), caught.exception.stage),
+                                         ("release_production_failed", "build_control"))
+                    finally:
+                        path.write_bytes(original)
 
     def test_single_image_release_is_unchanged_without_the_input(self):
         stub = PerImageStub()

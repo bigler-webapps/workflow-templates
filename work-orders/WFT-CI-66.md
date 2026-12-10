@@ -116,3 +116,10 @@ Register row `WFT-CI-66` in this repo; on `done`, tell the Infra Expertenchat so
 Gate #1 approved by the operator 2026-12-10 (click in session local_1e5f212a-77db-4423-a507-983adf826bc4).
 
 ## Completion
+
+- Implementer: codex/gpt-6.1-terra (banner confirmed), uncommitted diff, tests not run in its sandbox (PyYAML missing).
+- Diff vs Part A: matches; no extras. `release_build.py` appends `ENV APP_GIT_SHA=<sha>` to every private Dockerfile copy (sha re-checked against `_SHA`), adds `org.opencontainers.image.revision` to primary and additional builds, refuses a last instruction ending in `\` or backtick (`build_control_invalid`).
+- Tests: `tests.py --scope release-actions` PASS (51); all scopes PASS (full run 216 s). `test_release_build_multi_image.py` is in no `project.yaml` scope; run via `--select` in `release-actions`: 9 passed.
+- Review round 1 (envelope, regression, duplication, tests, sec_review; terra, duplication luna): 3 deduplicated findings. Fixed: pseudo-mutation assertions replaced by real mutation test; fixture restore in `finally`. Carried: both images use the same SHA constant in the tests (second SHA would rule out a hardcoded value). Closing pass skipped: fixes are test-only edits inspected by the Orchestrator (self-check: test file only, 9 tests re-run green).
+- Open: `test_release_build_multi_image.py` is not wired into any CI/test scope (pre-existing; register row).
+- Part B: accurate.

@@ -168,11 +168,18 @@ def _read_build_control(path: Path) -> bytes:
         raise ReleaseBuildError("build_control_invalid") from None
 
 
-def _prepare_build_control(dockerfile: str, context: str, private: Path, name: str = "Release.Dockerfile") -> Path:
+def _prepare_build_control(dockerfile: str, context: str, private: Path, sha: str, name: str = "Release.Dockerfile") -> Path:
     original = Path(dockerfile)
     if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+\.)?Dockerfile(?:\.[A-Za-z0-9_-]+)?", original.name):
         raise ReleaseBuildError("build_control_invalid")
     raw = _read_build_control(original)
+    if not _scalar(sha, _SHA):
+        raise ReleaseBuildError("source_identity_invalid")
+    # Docker ignores blank and comment lines within continuations. Reject either
+    # supported escape character conservatively, including a custom escape directive.
+    lines = [line.strip() for line in raw.splitlines() if line.strip() and not line.lstrip().startswith(b"#")]
+    if lines and lines[-1].endswith((b"\\", b"`")):
+        raise ReleaseBuildError("build_control_invalid")
     specific = Path(str(original) + ".dockerignore")
     selected = specific if specific.exists() or specific.is_symlink() else Path(context)/".dockerignore"
     ignore = _read_build_control(selected) if selected.exists() or selected.is_symlink() else b""
@@ -182,7 +189,7 @@ def _prepare_build_control(dockerfile: str, context: str, private: Path, name: s
     except UnicodeError:
         raise ReleaseBuildError("build_control_invalid") from None
     target = private / name
-    target.write_bytes(raw)
+    target.write_bytes(raw + (b"" if raw.endswith(b"\n") else b"\n") + f"ENV APP_GIT_SHA={sha}\n".encode("ascii"))
     os.chmod(target, 0o600)
     protected = Path(str(target) + ".dockerignore")
     protected.write_bytes(ignore + b"\n" + "\n".join(_CONTEXT_EXCLUSIONS).encode("ascii") + b"\n")
@@ -266,7 +273,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
     try:
         config_dir = Path(tempfile.mkdtemp(prefix="release-docker-"))
         os.chmod(config_dir, 0o700)
-        build_control = _prepare_build_control(dockerfile, context, config_dir)
+        build_control = _prepare_build_control(dockerfile, context, config_dir, identity.sha)
         docker_env = dict(_command_environment(env), DOCKER_CONFIG=str(config_dir), DOCKER_BUILDKIT="1")
         stage = "docker_login"
         run(["docker", "login", "ghcr.io", "--username", env.get("GITHUB_ACTOR", "github-actions"), "--password-stdin"], env=docker_env, timeout=30, capture=False, input_bytes=env["GITHUB_TOKEN"].encode("utf-8"))
@@ -276,6 +283,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
                  "--build-arg", "VITE_SURVEY_APP_API_BASE_URL",
                  "--build-arg", "VITE_SURVEY_APP_SITE_SLUG",
                  "--label", f"org.opencontainers.image.source=https://github.com/{identity.repository}",
+                 "--label", f"org.opencontainers.image.revision={identity.sha}",
                  "-t", tag_ref, "-f", str(build_control), context]
         if env.get("HRAM_ENGINE_READ_TOKEN"):
             build[2:2] = ["--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN"]
@@ -290,12 +298,13 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
         # Further images of the same release: same tag and source commit, no engine token and no Vite build values.
         for item in additional:
             stage = "build_control"
-            extra_control = _prepare_build_control(item["dockerfile"], item["context"], config_dir,
+            extra_control = _prepare_build_control(item["dockerfile"], item["context"], config_dir, identity.sha,
                                                    f"Release.{item['key']}.Dockerfile")
             extra_ref = f"{item['namespace']}:{tag}"
             stage = "docker_build"
             run(["docker", "build", "--pull",
                  "--label", f"org.opencontainers.image.source=https://github.com/{identity.repository}",
+                 "--label", f"org.opencontainers.image.revision={identity.sha}",
                  "-t", extra_ref, "-f", str(extra_control), item["context"]], env=docker_env, capture=False)
             stage = "docker_push"
             run(["docker", "push", extra_ref], env=docker_env, timeout=600, capture=False)
