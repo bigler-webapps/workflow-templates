@@ -122,4 +122,6 @@ Gate #1 approved by the operator 2026-12-10 (click in session local_1e5f212a-77d
 - Tests: `tests.py --scope release-actions` PASS (51); all scopes PASS (full run 216 s). `test_release_build_multi_image.py` is in no `project.yaml` scope; run via `--select` in `release-actions`: 9 passed.
 - Review round 1 (envelope, regression, duplication, tests, sec_review; terra, duplication luna): 3 deduplicated findings. Fixed: pseudo-mutation assertions replaced by real mutation test; fixture restore in `finally`. Carried: both images use the same SHA constant in the tests (second SHA would rule out a hardcoded value). Closing pass skipped: fixes are test-only edits inspected by the Orchestrator (self-check: test file only, 9 tests re-run green).
 - Open: `test_release_build_multi_image.py` is not wired into any CI/test scope (pre-existing; register row).
+- Live: kerzenziehen pinned to 507f2696 (KZ-CI-8, develop 7e6469f); Release Build run 48582873930 green; staging `/api/healthz` then reported `version` = 7e6469f596b16bd5bcb3571bf42a05b678cb13bc (was null before). Direct registry label inspection not run; the runtime `APP_GIT_SHA` reading proves the ENV line.
+- Follow-up row: WFT-CI-67 (multi-image test file in no test scope).
 - Part B: accurate.
