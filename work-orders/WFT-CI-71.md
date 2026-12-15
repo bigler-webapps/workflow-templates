@@ -35,3 +35,14 @@ Required evidence: tests in `runner-roles` for each deliverable above, the rollb
 Stub of WM-SEC-58; its Gate record governs.
 
 ## Completion
+
+Landed 2026-12-15 on `main`: code `dfe830be19ad1367671025edb977701f43c889b2`. Status `in-review`: acceptance rests on the WM-SEC-58 rollout (runner apply, item 7 release builds, item 8 CI per job class).
+
+- Implementer: codex worker (initial code); fixes after review by the Orchestrator (claude/sonnet-5.5) with the operator's permission to implement ("du kannst selbst implementieren") while the Codex workspace spend cap blocked all Codex routes.
+- Orchestrator self-check (in the reviewed diff): the default `github_runner_labels` is again the literal `self-hosted,netcup` (the inventory sets `self-hosted` under isolation or a release slot); `slot-policy.yml` layout `fail_msg` reworded; the layout test checks that `self-hosted,netcup` is rejected there. Accepted by the Infra Expertenchat.
+- Reviews: round 1 and a closing round, each by fresh read-only native subagents (reviewer x3: requirements, engineering, tests; sec_reviewer). review: claude/sonnet-5.5 · lenses: requirements, engineering, tests, sec · rounds: 2 · blockers left: none. Round 1 findings fixed: check-mode gating on isolation, no_log removed from asserts, marker no longer depends on mode, upstream rootless unit limits, rootful container removal before the switch, AppArmor profile plus prerequisites checked before the layout change (`slot-prereq.yml`), archive pruning (14 days, ctime), `docker info` timeout, drain caution, new refusal tests; closing round: key-strength test baselines, retire selection and key-cleanup condition tests, and a fail-closed refusal of a release slot on the shared layout without `github_runner_release_slot_exposure_acknowledged`.
+- Tests: `runner-roles` selection `ansible/roles/github_runner/tests`: 251 passed (selection, not scope evidence).
+- Carried: 9 rows in `work-orders/carried.md` (UMask, hidepid, shared CI key, unpinned keyrings, slot-runner move failure, test coverage tail, AppArmor scope, archive pruning after rollback, LimitNPROC).
+- Not run live: rootless Docker on Ubuntu 24.04 (cgroup v2 delegation, AppArmor, slirp4netns), `allocate-subids.py` through `script` with `/usr/bin/python3 -I`. The WM-SEC-58 items 7 and 8 cover this.
+- Foreign paths left open: `.github/scripts/prebuilt_static_target.py` and `.github/scripts/test_prebuilt_static_target.py`.
+- Part B: accurate
