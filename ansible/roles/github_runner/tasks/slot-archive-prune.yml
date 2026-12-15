@@ -1,0 +1,24 @@
+---
+# The previous runner trees (with their job workspaces) are kept for a rollback, not forever: they hold checkouts and
+# grow by one slot workspace per runner upgrade. Only direct children of the private archive older than the retention
+# period are removed; the directory itself and anything newer stay.
+- name: Find saved runner trees older than the retention period
+  become: true
+  ansible.builtin.find:
+    paths: "{{ github_runner_base_dir }}-archive"
+    patterns: ["slot-*", "layout-*"]
+    file_type: directory
+    age: "{{ github_runner_archive_retention_days | int }}d"
+    recurse: false
+    # ctime, not mtime: a moved slot tree keeps its old mtime but its ctime is the time it was archived
+    age_stamp: ctime
+  register: _github_runner_old_archives
+
+- name: Remove the saved runner trees past their retention
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _github_runner_old_archives.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"

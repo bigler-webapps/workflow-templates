@@ -1,0 +1,15 @@
+---
+- name: Start or reload active runner slots without waiting on the drain marker
+  become: true
+  ansible.builtin.systemd:
+    name: "gh-runner@{{ item }}.service"
+    enabled: true
+    state: >-
+      {{ 'restarted' if (_runner_needs_update or _github_runner_unit.changed or _github_runner_issuer_config.changed)
+         else 'started' }}
+    no_block: true
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Record that the slot services have been handled
+  ansible.builtin.set_fact:
+    _runner_needs_update: false

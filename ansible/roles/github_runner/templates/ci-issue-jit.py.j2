@@ -36,6 +36,53 @@ def fail(code):
     sys.exit(1)
 
 
+{% if (github_runner_slot_isolation | default(false)) or (github_runner_release_slot | default(0)) %}
+def load(slot):
+    """Select the caller and read only the requested slot's signing key."""
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as handle:
+            config = json.loads(handle.read(4096))
+    except (OSError, ValueError):
+        fail("config_unavailable")
+    fields = {"host", "port", "caller"}
+{% if github_runner_release_slot | default(0) %}
+    fields.update({"release_slot", "release_caller"})
+{% endif %}
+    if not isinstance(config, dict) or set(config) != fields:
+        fail("config_invalid")
+{% if github_runner_release_slot | default(0) %}
+    if type(config["release_slot"]) is not int or config["release_slot"] != {{ github_runner_release_slot }}:
+        fail("config_invalid")
+    release = slot == config["release_slot"]
+    caller = config["release_caller"] if release else config["caller"]
+{% else %}
+    caller = config["caller"]
+{% endif %}
+    try:
+{% if github_runner_slot_isolation | default(false) %}
+        with open(f"{BASE_DIR}/issuer-keys/{slot}/key", encoding="ascii") as handle:
+            key = handle.read(256).removesuffix("\n")
+{% else %}
+        # The legacy shared account has one file. Both callers are still registered separately.
+        with open(KEY_PATH, encoding="ascii") as handle:
+            keys = json.loads(handle.read(512))
+        if not isinstance(keys, dict) or set(keys) != {"ci", "release"}:
+            fail("config_invalid")
+        key = keys["release" if release else "ci"]
+{% endif %}
+    except (OSError, ValueError):
+        fail("config_unavailable")
+    if (not isinstance(config["host"], str) or type(config["port"]) is not int
+            or not 1024 <= config["port"] <= 65535 or not isinstance(caller, str)
+            or not ID.fullmatch(caller) or not isinstance(key, str) or not 32 <= len(key) <= 128
+            or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", key)):
+        fail("config_invalid")
+    try:
+        ipaddress.ip_address(config["host"])
+    except ValueError:
+        fail("config_invalid")
+    return config["host"], config["port"], caller, key.encode("ascii")
+{% else %}
 def load():
     """(host, port, caller, key) from the two root-managed files, or a fixed failure."""
     try:
@@ -58,6 +105,7 @@ def load():
     except ValueError:
         fail("config_invalid")
     return config["host"], config["port"], config["caller"], key.encode("ascii")
+{% endif %}
 
 
 def signed_request(caller, key, slot, now):
@@ -132,7 +180,11 @@ def main(argv):
     match = NAME.fullmatch(argv[0])
     if match is None:
         fail("arguments_invalid")
+{% if (github_runner_slot_isolation | default(false)) or (github_runner_release_slot | default(0)) %}
+    host, port, caller, key = load(int(match.group(1)))
+{% else %}
     host, port, caller, key = load()
+{% endif %}
     body, request = signed_request(caller, key, int(match.group(1)), int(time.time()))
     encoded = parse(exchange(host, port, request), body["request_id"])
     sys.stdout.write(encoded)

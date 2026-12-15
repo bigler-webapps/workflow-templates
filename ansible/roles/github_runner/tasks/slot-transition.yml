@@ -1,0 +1,122 @@
+---
+- name: Inspect the current runner base without following links
+  become: true
+  ansible.builtin.stat:
+    path: "{{ github_runner_base_dir }}"
+    follow: false
+    get_checksum: false
+  register: _github_runner_base
+
+- name: Look for the root-owned isolated layout marker
+  become: true
+  ansible.builtin.stat:
+    path: "{{ github_runner_base_dir }}/.isolated-layout"
+    follow: false
+    get_checksum: false
+  register: _github_runner_isolated_marker
+  when:
+    - _github_runner_base.stat.isdir | default(false)
+    - _github_runner_base.stat.uid == 0
+
+- name: Determine whether the runner filesystem layout is changing
+  ansible.builtin.set_fact:
+    _github_runner_layout_changed: >-
+      {{ _github_runner_base.stat.exists and
+         (github_runner_slot_isolation !=
+          ((_github_runner_isolated_marker.stat.isreg | default(false)) and
+           (_github_runner_isolated_marker.stat.uid == 0))) }}
+    _github_runner_active_slots: >-
+      {{ range(1, github_runner_slots + 1) | reject('in', github_runner_retired_slots) | list }}
+
+- name: Quarantine the previous runner tree before changing execution identity
+  become: true
+  when: _github_runner_layout_changed and not ansible_check_mode
+  block:
+    - name: Stop running slots before changing their identity
+      ansible.builtin.command:
+        argv: [systemctl, stop, "gh-runner@*.service"]
+      changed_when: true
+
+    # The shared layout gave its jobs docker access, which is root on this host: a container they started with a restart
+    # policy would outlive this switch and keep that access. Nothing of the shared daemon is wanted past the switch.
+    - name: Remove every container left on the shared Docker daemon
+      ansible.builtin.shell: |
+        set -eu
+        ids="$(docker ps -aq)"
+        if [ -n "$ids" ]; then docker rm -f $ids; fi
+      args:
+        executable: /bin/bash
+      changed_when: true
+      when: github_runner_slot_isolation
+
+    - name: Remove isolated issuer key files before saving the old tree
+      ansible.builtin.file:
+        path: "{{ github_runner_base_dir }}/issuer-keys"
+        state: absent
+      when: not github_runner_slot_isolation and (_github_runner_isolated_marker.stat.isreg | default(false))
+
+    - name: Create the private archive directory
+      ansible.builtin.file:
+        path: "{{ github_runner_base_dir }}-archive"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Allocate a location for the prior runner tree
+      ansible.builtin.tempfile:
+        path: "{{ github_runner_base_dir }}-archive"
+        state: directory
+        prefix: layout-
+      register: _github_runner_archive
+
+    - name: Move the previous tree without following job-controlled paths
+      ansible.builtin.command:
+        argv: [mv, -T, --, "{{ github_runner_base_dir }}", "{{ _github_runner_archive.path }}/runner"]
+      changed_when: true
+
+- name: Create the immutable isolated runner base
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_runner_slot_isolation
+
+- name: Record the isolated layout before installing slot files
+  become: true
+  ansible.builtin.copy:
+    content: "isolated\n"
+    dest: "{{ github_runner_base_dir }}/.isolated-layout"
+    owner: root
+    group: root
+    mode: "0644"
+  when: github_runner_slot_isolation and not ansible_check_mode
+
+- name: Read the local slot account identities
+  ansible.builtin.getent:
+    database: passwd
+    service: files
+  when: _github_runner_slot_state.stat.exists and not ansible_check_mode
+
+- name: Retire unused isolated slot accounts and stop their user managers
+  ansible.builtin.include_tasks: slot-retire.yml
+  vars:
+    _slot_account: "gh-runner-slot{{ item }}"
+    _slot_uid: "{{ ansible_facts.getent_passwd[_slot_account][1] }}"
+  loop: "{{ range(1, 6) | list }}"
+  when:
+    - not ansible_check_mode
+    - _github_runner_slot_state.stat.exists
+    - _slot_account in ansible_facts.getent_passwd
+    - not github_runner_slot_isolation or item not in _github_runner_active_slots
+
+- name: Remove keys for inactive isolated slots
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/issuer-keys/{{ item }}"
+    state: absent
+  loop: "{{ range(1, 6) | reject('in', _github_runner_active_slots) | list }}"
+  when: github_runner_slot_isolation and not ansible_check_mode

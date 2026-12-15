@@ -1,0 +1,13 @@
+---
+- name: Create the root-owned parent for isolated Docker homes
+  become: true
+  ansible.builtin.file:
+    path: /var/lib/gh-runner-slots
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+
+- name: Provision rootless services for active slot users
+  ansible.builtin.include_tasks: slot-users.yml
+  when: not ansible_check_mode

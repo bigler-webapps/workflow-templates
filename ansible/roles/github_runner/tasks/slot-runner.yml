@@ -1,0 +1,81 @@
+---
+- name: Check the isolated slot's runner version
+  become: true
+  ansible.builtin.stat:
+    path: "{{ github_runner_base_dir }}/slot-{{ _slot_number }}/.role-runner-{{ github_runner_version }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _github_runner_slot_version
+
+- name: Install a new immutable runner copy without traversing the old job workspace
+  become: true
+  when: not (_github_runner_slot_version.stat.isreg | default(false) and _github_runner_slot_version.stat.uid == 0)
+  block:
+    - name: Create the private runner archive and staging parent
+      ansible.builtin.file:
+        path: "{{ github_runner_base_dir }}-archive"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Allocate a staging directory for this slot
+      ansible.builtin.tempfile:
+        path: "{{ github_runner_base_dir }}-archive"
+        state: directory
+        prefix: "slot-{{ _slot_number }}-"
+      register: _github_runner_slot_stage
+
+    - name: Copy the verified runner distribution into the new tree
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -a
+          - --
+          - "{{ github_runner_base_dir }}/runner/."
+          - "{{ _github_runner_slot_stage.path }}/"
+      changed_when: true
+
+    - name: Mark the immutable copy with its installed version
+      ansible.builtin.copy:
+        content: "{{ github_runner_version }}\n"
+        dest: "{{ _github_runner_slot_stage.path }}/.role-runner-{{ github_runner_version }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Allow slot writes while protecting root-owned directory entries
+      ansible.builtin.file:
+        path: "{{ _github_runner_slot_stage.path }}"
+        state: directory
+        owner: root
+        group: "gh-runner-slot{{ _slot_number }}"
+        mode: "1770"
+
+    - name: Stop the slot before changing the runner files
+      ansible.builtin.systemd:
+        name: "gh-runner@{{ _slot_number }}.service"
+        state: stopped
+      register: _github_runner_stopped_slot
+      failed_when: >-
+        _github_runner_stopped_slot is failed and
+        'Could not find the requested service' not in (_github_runner_stopped_slot.msg | default(''))
+
+    - name: Check if a previous slot tree needs to be archived
+      ansible.builtin.stat:
+        path: "{{ github_runner_base_dir }}/slot-{{ _slot_number }}"
+        follow: false
+        get_checksum: false
+      register: _github_runner_previous_slot
+
+    - name: Save the previous workspace by moving the entire slot directory
+      ansible.builtin.command:
+        argv: [mv, -T, --, "{{ github_runner_base_dir }}/slot-{{ _slot_number }}", "{{ _github_runner_slot_stage.path }}-previous"]
+      changed_when: true
+      when: _github_runner_previous_slot.stat.exists
+
+    - name: Put the new slot in service
+      ansible.builtin.command:
+        argv: [mv, -T, --, "{{ _github_runner_slot_stage.path }}", "{{ github_runner_base_dir }}/slot-{{ _slot_number }}"]
+      changed_when: true

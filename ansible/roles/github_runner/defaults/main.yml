@@ -55,6 +55,24 @@ github_runner_issuer_caller: ""
 # sync-secrets, never committed.
 github_runner_issuer_key: ""
 
+# Opt-in CI slot isolation requires the issuer broker. Each slot has a private
+# system account, a lingering Docker user service and a separate image store.
+github_runner_slot_isolation: false
+# Explicitly delete isolated slot homes (including image stores) on rollback.
+github_runner_slot_isolation_purge_data: false
+# A release slot on the shared (non-isolated) layout leaves the release key readable by CI job code. Refused unless
+# a deliberate rollback sets this to true (see the README cautions).
+github_runner_release_slot_exposure_acknowledged: false
+# Days the previous runner trees (with their job workspaces) stay in <base_dir>-archive before an apply removes them.
+github_runner_archive_retention_days: 14
+
+# The five-slot issuer layout uses slot 5 for releases. Keep this and the
+# separate caller configured when rolling back execution isolation.
+github_runner_release_slot: 0
+github_runner_release_issuer_caller: ""
+# Supplied via sync-secrets with the same format as github_runner_issuer_key.
+github_runner_release_issuer_key: ""
+
 # Select the existing CI profile by default. The isolated operations profile
 # defaults inactive; activation requires its separate run-time evidence gate.
 github_runner_profile: ci
@@ -169,10 +187,19 @@ github_runner_restart_sec: 5
 # Org runner group ID (1 = Default)
 github_runner_group_id: 1
 
-# Labels applied to all slots (comma-separated, no spaces around commas)
+# Labels applied to all slots (comma-separated, no spaces around commas).
+# With slot isolation or a release slot the inventory sets this to `self-hosted`
+# and the per-slot labels come from the issuer layout below (checked in slot-policy.yml).
 github_runner_labels: "self-hosted,netcup"
 
 # Optional extra labels by slot number (integer key); each comma-separated
-# value is appended only to that slot's registration. Empty preserves the
-# registration labels for every slot exactly as before.
+# value is appended only to that slot's base labels. With isolation or a
+# release slot, an empty mapping uses the issuer layout below. Inventory
+# overrides must describe the same effective labels for each active slot.
 github_runner_slot_extra_labels: {}
+_github_runner_issuer_slot_labels:
+  1: netcup-ci,netcup,netcup-bulk,netcup-heavy-bulk
+  2: netcup-ci,netcup,netcup-bulk,netcup-heavy-bulk
+  3: netcup-ci,netcup,netcup-heavy
+  4: netcup-ci,netcup,netcup-heavy
+  5: netcup-deploy

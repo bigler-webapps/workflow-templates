@@ -1,0 +1,156 @@
+---
+- name: Read the local account identities before switching off the shared user
+  ansible.builtin.getent:
+    database: passwd
+    service: files
+
+- name: Strip the old job account's supplemental groups
+  become: true
+  ansible.builtin.user:
+    name: "{{ github_runner_user }}"
+    groups: ""
+    append: false
+    password_lock: true
+    shell: /usr/sbin/nologin
+  when: github_runner_user in ansible_facts.getent_passwd
+
+- name: Remove the old job account's role-managed sudo grant
+  become: true
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/90-{{ github_runner_user }}"
+    state: absent
+
+- name: Create a dedicated primary group per slot
+  become: true
+  ansible.builtin.group:
+    name: "gh-runner-slot{{ item }}"
+    system: true
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Create a dedicated slot system account without supplemental groups
+  become: true
+  ansible.builtin.user:
+    name: "gh-runner-slot{{ item }}"
+    group: "gh-runner-slot{{ item }}"
+    groups: ""
+    append: false
+    system: true
+    home: "/var/lib/gh-runner-slots/gh-runner-slot{{ item }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    password_lock: true
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Create private slot homes for Docker data and job tools
+  become: true
+  ansible.builtin.file:
+    path: "/var/lib/gh-runner-slots/gh-runner-slot{{ item }}"
+    state: directory
+    owner: "gh-runner-slot{{ item }}"
+    group: "gh-runner-slot{{ item }}"
+    mode: "0700"
+    follow: false
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Allocate non-overlapping subordinate UID and GID ranges
+  become: true
+  ansible.builtin.script:
+    cmd: "allocate-subids.py {{ _github_runner_active_slots | join(' ') }}"
+    executable: /usr/bin/python3 -I
+  register: _github_runner_subids
+  changed_when: "'allocated' in _github_runner_subids.stdout"
+
+- name: Resolve the slots' runtime UIDs
+  ansible.builtin.getent:
+    database: passwd
+    service: files
+
+- name: Verify that each slot has a distinct non-root UID
+  ansible.builtin.assert:
+    that:
+      - _slot_uid | int > 0
+      - ansible_facts.getent_passwd.values() | map(attribute=1) | select('equalto', _slot_uid) | list | length == 1
+  vars:
+    _slot_uid: "{{ ansible_facts.getent_passwd['gh-runner-slot' ~ item][1] }}"
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Create the systemd user-manager drop-in directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/system/user@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Delegate the cgroup v2 controllers to the user managers
+  become: true
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      Delegate=cpu cpuset io memory pids
+    dest: /etc/systemd/system/user@.service.d/90-gh-runner-delegate.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: systemd daemon-reload
+  register: _github_runner_delegation
+
+- name: Install the root-owned Docker user unit
+  become: true
+  ansible.builtin.copy:
+    src: gh-runner-docker.service
+    dest: /etc/systemd/user/gh-runner-docker.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: _github_runner_docker_unit
+
+- name: Create the root-owned runner environment directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/gh-runner-slots
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Point each runner at its own runtime socket
+  become: true
+  ansible.builtin.copy:
+    content: |
+      DOCKER_HOST=unix:///run/user/{{ ansible_facts.getent_passwd['gh-runner-slot' ~ item][1] }}/docker.sock
+      XDG_RUNTIME_DIR=/run/user/{{ ansible_facts.getent_passwd['gh-runner-slot' ~ item][1] }}
+    dest: "/etc/gh-runner-slots/{{ item }}.env"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ _github_runner_active_slots }}"
+
+- name: Create the immutable path for the runner's Docker CLI wrapper
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/rootless-bin"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Route the job container's Docker socket mount to the slot daemon
+  become: true
+  ansible.builtin.copy:
+    src: docker-slot
+    dest: "{{ github_runner_base_dir }}/rootless-bin/docker"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Apply the system manager configuration before starting user managers
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the Docker user service for each slot
+  ansible.builtin.include_tasks: slot-docker.yml
+  loop: "{{ _github_runner_active_slots }}"
+  vars:
+    _slot_account: "gh-runner-slot{{ item }}"
+    _slot_uid: "{{ ansible_facts.getent_passwd[_slot_account][1] }}"

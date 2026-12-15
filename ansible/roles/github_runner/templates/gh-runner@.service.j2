@@ -3,14 +3,29 @@ Description=GitHub Actions ephemeral runner — slot %i
 # Ephemeral runners exit after one job. Restart=always causes systemd to
 # re-launch, which triggers a fresh JIT-config registration (ExecStartPre)
 # before the next job pickup. No static registration token remains at rest.
+{% if github_runner_slot_isolation | default(false) %}
+After=network-online.target
+{% else %}
 After=network-online.target docker.service
+{% endif %}
 Wants=network-online.target
 
 [Service]
 Type=simple
 TimeoutStartSec=infinity
+{% if github_runner_slot_isolation | default(false) %}
+User=gh-runner-slot%i
+Group=gh-runner-slot%i
+EnvironmentFile=/etc/gh-runner-slots/%i.env
+Environment=PATH={{ github_runner_base_dir }}/rootless-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ProtectProc=invisible
+NoNewPrivileges=true
+UMask=0077
+ExecStartPre=/bin/bash -c 'exec /usr/bin/timeout 30 /usr/bin/docker info >/dev/null'
+{% else %}
 User={{ github_runner_user }}
 Group={{ github_runner_user }}
+{% endif %}
 WorkingDirectory={{ github_runner_base_dir }}/slot-%i
 Environment=DISABLE_AUTOUPDATER=1
 
@@ -26,9 +41,16 @@ ExecStartPre=/bin/bash -c \
    > /tmp/gh-runner-%i.jitconfig'
 
 # ExecStart: launch the runner, reading the JIT token from the temp file.
+{% if github_runner_slot_isolation | default(false) %}
+# The runner consumes this input from its environment before launching workers.
+ExecStart=/bin/bash -ec \
+  'jitconfig="$(cat /tmp/gh-runner-%i.jitconfig)"; rm -f /tmp/gh-runner-%i.jitconfig; \
+   export ACTIONS_RUNNER_INPUT_JITCONFIG="$$jitconfig"; exec {{ github_runner_base_dir }}/slot-%i/run.sh'
+{% else %}
 ExecStart=/bin/bash -c \
   '{{ github_runner_base_dir }}/slot-%i/run.sh \
    --jitconfig "$(cat /tmp/gh-runner-%i.jitconfig)"'
+{% endif %}
 
 # Remove the one-time token after the runner exits (success or error).
 ExecStopPost=/bin/rm -f /tmp/gh-runner-%i.jitconfig

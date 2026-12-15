@@ -52,6 +52,75 @@
       github_runner_app_installation_id in host_vars.
       github_runner_sha256 must be "sha256:<64 hex chars>" (from the releases page).
 
+- name: Assert per-slot runner labels are safe and in range
+  ansible.builtin.assert:
+    that:
+      - github_runner_slot_extra_labels is mapping
+      - >-
+        github_runner_slot_extra_labels.keys()
+        | select('integer') | list | length
+        == github_runner_slot_extra_labels | length
+      - >-
+        github_runner_slot_extra_labels.keys()
+        | map('int') | select('lt', 1) | list | length == 0
+      - >-
+        github_runner_slot_extra_labels.keys()
+        | map('int') | select('gt', github_runner_slots) | list | length == 0
+      - >-
+        github_runner_slot_extra_labels.values()
+        | select('match', '^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$')
+        | list | length == github_runner_slot_extra_labels | length
+    fail_msg: >-
+      github_runner_slot_extra_labels must map integer slot numbers from 1
+      through github_runner_slots to comma-separated labels containing only
+      letters, digits, underscores, periods, and hyphens.
+
+- name: Assert the issuer-mode switch is complete and acknowledged
+  # The switch removes the App key from this host and makes every slot depend on the issuer, so it must
+  # be a deliberate, fully specified step (see defaults/main.yml).
+  ansible.builtin.assert:
+    that:
+      - github_runner_issuer_ready is sameas true
+      - github_runner_issuer_host is string
+      - github_runner_issuer_host is regex('^[0-9A-Fa-f:.]{2,45}$')
+      - github_runner_issuer_port is integer
+      - github_runner_issuer_port >= 1024 and github_runner_issuer_port <= 65535
+      - github_runner_issuer_caller is match('^[A-Za-z0-9._-]{1,80}$')
+      - github_runner_issuer_key is string
+      - github_runner_issuer_key | length >= 32
+      - github_runner_issuer_key | length <= 128
+      - github_runner_issuer_key is match('^[A-Za-z0-9._~+/=-]+$')
+      - github_runner_issuer_key | list | unique | length >= 10
+    fail_msg: >-
+      github_runner_jit_broker: issuer needs github_runner_issuer_ready: true (set it only after the issuer
+      is active and the canary passed), an IP-literal github_runner_issuer_host, a port, a caller id and a
+      32 to 128 character github_runner_issuer_key of [A-Za-z0-9._~+/=-] with at least ten distinct
+      characters (the issuer refuses anything weaker at start).
+  when: github_runner_jit_broker == 'issuer'
+
+- name: Validate CI slot isolation and release routing
+  ansible.builtin.include_tasks: slot-policy.yml
+  when: github_runner_slot_isolation or github_runner_release_slot != 0
+
+- name: Check the rootless Docker prerequisites while the old layout is still in place
+  ansible.builtin.include_tasks: slot-prereq.yml
+  when: github_runner_slot_isolation
+
+- name: Inspect the isolated slot state directory
+  become: true
+  ansible.builtin.stat:
+    path: /var/lib/gh-runner-slots
+    follow: false
+  register: _github_runner_slot_state
+
+- name: Prepare the execution layout and stop services during a layout change
+  ansible.builtin.include_tasks: slot-transition.yml
+  when: github_runner_slot_isolation or _github_runner_slot_state.stat.exists or github_runner_release_slot != 0
+
+- name: Provision isolated slot users and their Docker services
+  ansible.builtin.include_tasks: slot-rootless.yml
+  when: github_runner_slot_isolation
+
 - name: Ensure gh-runner system user exists
   become: true
   ansible.builtin.user:
@@ -61,6 +130,7 @@
     home: "{{ github_runner_base_dir }}"
     create_home: true
     state: present
+  when: not github_runner_slot_isolation
 
 - name: Add gh-runner user to docker group
   # CI jobs need docker access; the group is created by the docker role.
@@ -70,9 +140,11 @@
     groups:
       - docker
     append: true
+  when: not github_runner_slot_isolation
 
 - name: Apply the gh-runner sudo policy
   ansible.builtin.include_tasks: sudo.yml
+  when: not github_runner_slot_isolation
 
 - name: Install runner dependencies
   # curl/jq/openssl: used by jit-config.sh for GitHub App JWT + API calls.
@@ -127,21 +199,28 @@
   become: true
   ansible.builtin.get_url:
     url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
-    dest: /tmp/nodesource-repo.gpg.key
+    dest: "{{ _github_runner_nodesource_key_path }}"
     mode: "0644"
+  vars:
+    _github_runner_nodesource_key_path: "{{ github_runner_base_dir ~ '/nodesource-repo.gpg.key' if github_runner_slot_isolation else '/tmp/nodesource-repo.gpg.key' }}"
+  when: not (github_runner_slot_isolation and ansible_check_mode)
 
 - name: Dearmor NodeSource signing key into apt keyring
   become: true
   ansible.builtin.command:
-    cmd: gpg --dearmor -o /usr/share/keyrings/nodesource.gpg /tmp/nodesource-repo.gpg.key
+    argv: [gpg, --dearmor, -o, /usr/share/keyrings/nodesource.gpg, "{{ _github_runner_nodesource_key_path }}"]
   args:
     creates: /usr/share/keyrings/nodesource.gpg
+  vars:
+    _github_runner_nodesource_key_path: "{{ github_runner_base_dir ~ '/nodesource-repo.gpg.key' if github_runner_slot_isolation else '/tmp/nodesource-repo.gpg.key' }}"
 
 - name: Remove downloaded NodeSource signing key artifact
   become: true
   ansible.builtin.file:
-    path: /tmp/nodesource-repo.gpg.key
+    path: "{{ _github_runner_nodesource_key_path }}"
     state: absent
+  vars:
+    _github_runner_nodesource_key_path: "{{ github_runner_base_dir ~ '/nodesource-repo.gpg.key' if github_runner_slot_isolation else '/tmp/nodesource-repo.gpg.key' }}"
 
 - name: Configure NodeSource apt repository for requested Node.js major
   # apt_repository is natively idempotent (tracks the configured source
@@ -242,7 +321,7 @@
 - name: Determine whether Codex CLI needs installation
   ansible.builtin.set_fact:
     _github_runner_codex_needs_install: >-
-      {{ _github_runner_codex_installed.rc != 0
+      {{ _github_runner_codex_installed.rc | default(1) != 0
          or github_runner_codex_version !=
             (((_github_runner_codex_installed.stdout | default('{}', true) | from_json).dependencies | default({})).get('@openai/codex', {}).get('version', '')) }}
   when: github_runner_codex_version | length > 0
@@ -293,9 +372,9 @@
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
-    mode: "0750"
+    owner: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    group: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    mode: "{{ '0755' if github_runner_slot_isolation else '0750' }}"
   loop:
     - "{{ github_runner_base_dir }}/runner"
     - "{{ github_runner_base_dir }}/bin"
@@ -308,9 +387,12 @@
   ansible.builtin.get_url:
     url: >-
       https://github.com/actions/runner/releases/download/v{{ github_runner_version }}/actions-runner-linux-x64-{{ github_runner_version }}.tar.gz
-    dest: "/tmp/actions-runner-linux-x64-{{ github_runner_version }}.tar.gz"
+    dest: "{{ github_runner_base_dir if github_runner_slot_isolation else '/tmp' }}/actions-runner-linux-x64-{{ github_runner_version }}.tar.gz"
     checksum: "{{ github_runner_sha256 }}"
+    owner: "{{ 'root' if github_runner_slot_isolation else omit }}"
+    group: "{{ 'root' if github_runner_slot_isolation else omit }}"
     mode: "0644"
+  when: not (ansible_check_mode and github_runner_slot_isolation)
 
 - name: Read installed runner version (if any)
   # Used to detect whether the runner binary needs to be updated.
@@ -322,12 +404,14 @@
     src: "{{ github_runner_base_dir }}/.runner-version"
   register: _runner_installed_version
   failed_when: false
+  when: not (ansible_check_mode and github_runner_slot_isolation)
 
 - name: Determine whether runner binary needs update
   ansible.builtin.set_fact:
     _runner_needs_update: >-
-      {{ (_runner_installed_version.content is not defined)
-         or ((_runner_installed_version.content | b64decode | trim) != github_runner_version) }}
+      {{ not (ansible_check_mode and github_runner_slot_isolation) and
+         (_runner_installed_version.content is not defined
+          or ((_runner_installed_version.content | b64decode | trim) != github_runner_version)) }}
 
 - name: Extract actions/runner to base runner directory
   # Runs only on first install or when github_runner_version changed.
@@ -335,20 +419,27 @@
   # version upgrades are applied correctly on re-runs.
   become: true
   ansible.builtin.unarchive:
-    src: "/tmp/actions-runner-linux-x64-{{ github_runner_version }}.tar.gz"
+    src: "{{ github_runner_base_dir if github_runner_slot_isolation else '/tmp' }}/actions-runner-linux-x64-{{ github_runner_version }}.tar.gz"
     dest: "{{ github_runner_base_dir }}/runner"
     remote_src: true
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
+    owner: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    group: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
   when: _runner_needs_update | bool
+
+- name: Remove group and other write permissions from the verified runner files
+  become: true
+  ansible.builtin.command:
+    argv: [chmod, -R, go-w, "{{ github_runner_base_dir }}/runner"]
+  changed_when: true
+  when: github_runner_slot_isolation and _runner_needs_update | bool
 
 - name: Record installed runner version
   become: true
   ansible.builtin.copy:
     content: "{{ github_runner_version }}\n"
     dest: "{{ github_runner_base_dir }}/.runner-version"
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
+    owner: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    group: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
     mode: "0644"
   when: _runner_needs_update | bool
 
@@ -368,29 +459,6 @@
     mode: "0600"
   no_log: true
   when: github_runner_jit_broker == 'local'
-
-- name: Assert the issuer-mode switch is complete and acknowledged
-  # The switch removes the App key from this host and makes every slot depend on the issuer, so it must
-  # be a deliberate, fully specified step (see defaults/main.yml).
-  ansible.builtin.assert:
-    that:
-      - github_runner_issuer_ready is sameas true
-      - github_runner_issuer_host is string
-      - github_runner_issuer_host is regex('^[0-9A-Fa-f:.]{2,45}$')
-      - github_runner_issuer_port is integer
-      - github_runner_issuer_port >= 1024 and github_runner_issuer_port <= 65535
-      - github_runner_issuer_caller is match('^[A-Za-z0-9._-]{1,80}$')
-      - github_runner_issuer_key is string
-      - github_runner_issuer_key | length >= 32
-      - github_runner_issuer_key | length <= 128
-      - github_runner_issuer_key is match('^[A-Za-z0-9._~+/=-]+$')
-      - github_runner_issuer_key | list | unique | length >= 10
-    fail_msg: >-
-      github_runner_jit_broker: issuer needs github_runner_issuer_ready: true (set it only after the issuer
-      is active and the canary passed), an IP-literal github_runner_issuer_host, a port, a caller id and a
-      32 to 128 character github_runner_issuer_key of [A-Za-z0-9._~+/=-] with at least ten distinct
-      characters (the issuer refuses anything weaker at start).
-  when: github_runner_jit_broker == 'issuer'
 
 - name: Remove the GitHub App private key from this host (issuer mode)
   become: true
@@ -413,24 +481,53 @@
 - name: Deploy issuer client configuration
   become: true
   ansible.builtin.copy:
-    content: "{{ {'host': github_runner_issuer_host, 'port': github_runner_issuer_port, 'caller': github_runner_issuer_caller} | to_json }}\n"
+    content: >-
+      {{ ({'host': github_runner_issuer_host, 'port': github_runner_issuer_port, 'caller': github_runner_issuer_caller}
+          | combine({'release_slot': github_runner_release_slot, 'release_caller': github_runner_release_issuer_caller}
+                    if github_runner_release_slot else {})) | to_json }}{{ '\n' }}
     dest: "{{ github_runner_base_dir }}/issuer.json"
     owner: root
     group: root
     mode: "0644"
   when: github_runner_jit_broker == 'issuer'
+  register: _github_runner_issuer_config
+
+- name: Set up the private slot signing-key directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/issuer-keys"
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+  when: github_runner_slot_isolation
+
+- name: Restrict signing-key paths to each slot's own group
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/issuer-keys/{{ item }}"
+    state: directory
+    owner: root
+    group: "gh-runner-slot{{ item }}"
+    mode: "0710"
+  loop: "{{ _github_runner_active_slots | default([]) }}"
+  when: github_runner_slot_isolation and not ansible_check_mode
 
 - name: Deploy issuer caller key
   # Readable by the slot account (ExecStartPre runs as it); jobs run as that account too, so this key
-  # is exposed to job code on this host -- the issuer's per-slot caller binding and capacity are the limit.
+  # is exposed to job code in that slot. Rollback preserves both callers in one shared file.
   become: true
   ansible.builtin.copy:
-    content: "{{ github_runner_issuer_key }}\n"
-    dest: "{{ github_runner_base_dir }}/issuer.key"
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
+    content: >-
+      {{ (github_runner_release_issuer_key if item != 0 and item == github_runner_release_slot else
+          ({'ci': github_runner_issuer_key, 'release': github_runner_release_issuer_key} | to_json)
+          if item == 0 and github_runner_release_slot else github_runner_issuer_key) ~ '\n' }}
+    dest: "{{ github_runner_base_dir }}/{{ 'issuer-keys/' ~ item ~ '/key' if item else 'issuer.key' }}"
+    owner: "{{ 'gh-runner-slot' ~ item if item else github_runner_user }}"
+    group: "{{ 'gh-runner-slot' ~ item if item else github_runner_user }}"
     mode: "0600"
   no_log: true
+  loop: "{{ [] if (ansible_check_mode and github_runner_slot_isolation) else (_github_runner_active_slots if github_runner_slot_isolation else [0]) }}"
   when: github_runner_jit_broker == 'issuer'
 
 - name: Deploy issuer client
@@ -443,37 +540,14 @@
     mode: "0755"
   when: github_runner_jit_broker == 'issuer'
 
-- name: Assert per-slot runner labels are safe and in range
-  ansible.builtin.assert:
-    that:
-      - github_runner_slot_extra_labels is mapping
-      - >-
-        github_runner_slot_extra_labels.keys()
-        | select('integer') | list | length
-        == github_runner_slot_extra_labels | length
-      - >-
-        github_runner_slot_extra_labels.keys()
-        | map('int') | select('lt', 1) | list | length == 0
-      - >-
-        github_runner_slot_extra_labels.keys()
-        | map('int') | select('gt', github_runner_slots) | list | length == 0
-      - >-
-        github_runner_slot_extra_labels.values()
-        | select('match', '^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$')
-        | list | length == github_runner_slot_extra_labels | length
-    fail_msg: >-
-      github_runner_slot_extra_labels must map integer slot numbers from 1
-      through github_runner_slots to comma-separated labels containing only
-      letters, digits, underscores, periods, and hyphens.
-
 - name: Deploy JIT-config broker script
   become: true
   ansible.builtin.template:
     src: "{{ 'jit-config-issuer.sh.j2' if github_runner_jit_broker == 'issuer' else 'jit-config.sh.j2' }}"
     dest: "{{ github_runner_base_dir }}/bin/jit-config.sh"
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
-    mode: "0750"
+    owner: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    group: "{{ 'root' if github_runner_slot_isolation else github_runner_user }}"
+    mode: "{{ '0755' if github_runner_slot_isolation else '0750' }}"
 
 - name: Deploy runner drain controller
   become: true
@@ -493,6 +567,7 @@
     path: "{{ github_runner_base_dir }}/slot-{{ item }}/run.sh"
   register: _slot_stat
   loop: "{{ range(1, github_runner_slots + 1) | list }}"
+  when: not github_runner_slot_isolation
 
 - name: Initialise per-slot runner directories (first run only)
   # Each ephemeral slot needs its own isolated copy of the runner tree.
@@ -506,8 +581,19 @@
     owner: "{{ github_runner_user }}"
     group: "{{ github_runner_user }}"
     mode: preserve
-  when: not item.stat.exists or (_runner_needs_update | bool)
+  when: not github_runner_slot_isolation and (not item.stat.exists or (_runner_needs_update | bool))
   loop: "{{ _slot_stat.results }}"
+
+- name: Install immutable runner files for isolated slots
+  ansible.builtin.include_tasks: slot-runner.yml
+  loop: "{{ _github_runner_active_slots | default([]) }}"
+  loop_control:
+    loop_var: _slot_number
+  when: github_runner_slot_isolation and not ansible_check_mode
+
+- name: Remove saved runner trees past their retention
+  ansible.builtin.include_tasks: slot-archive-prune.yml
+  when: github_runner_slot_isolation and not ansible_check_mode
 
 - name: Deploy systemd template unit for gh-runner
   become: true
@@ -517,10 +603,17 @@
     owner: root
     group: root
     mode: "0644"
+  register: _github_runner_unit
   notify: systemd daemon-reload
 
 - name: Flush handlers so daemon-reload runs before service management
   ansible.builtin.meta: flush_handlers
+
+- name: Start runner services for isolated or release-capable layouts
+  ansible.builtin.include_tasks: slot-start.yml
+  when: >-
+    (github_runner_slot_isolation or github_runner_release_slot != 0 or (_github_runner_layout_changed | default(false)))
+    and not ansible_check_mode
 
 - name: Enable and start gh-runner slot services
   become: true
@@ -529,6 +622,9 @@
     enabled: true
     state: started
   loop: "{{ range(1, github_runner_slots + 1) | list }}"
+  when:
+    - not github_runner_slot_isolation and github_runner_release_slot == 0
+    - not (_github_runner_layout_changed | default(false))
 
 - name: Restart gh-runner slot services after binary upgrade
   # Provision drains this host and releases the marker only after the play. A

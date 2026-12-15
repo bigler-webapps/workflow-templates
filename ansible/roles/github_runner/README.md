@@ -152,6 +152,87 @@ Throughput: a slot is freed only 60 s after its request (R1), so after a short j
 Residual: a job handed to a listener in the instant before the restart can be lost, as before. A slot
 restarted by a drain before its runner took a job leaves an unused runner registered (offline) at GitHub;
 the issuer frees that slot only when GitHub has removed the runner (R1 is absence-only), so after a drain
-the slot can answer `slot_unavailable` until then. The jobs run
-as the same account that reads `issuer.key`, so the key is exposed to job code on this host; the issuer's
-per-slot caller binding and capacity are the limit.
+the slot can answer `slot_unavailable` until then.
+
+## CI slot isolation and release routing (WFT-CI-71)
+
+Set `github_runner_slot_isolation: true` in issuer mode to run each active slot as `gh-runner-slot<N>`.
+Each account has its own primary group and a locked password, with no supplementary groups or
+role-managed sudo grants. The role removes the old shared account's supplementary groups and sudoers
+drop-in. Drain the host before switching layouts. The role moves the prior runner tree into the root-only
+`/opt/gh-runner-archive` and installs from the verified distribution. Changing accounts cannot undo
+changes already made by jobs that ran with root-equivalent privileges.
+
+The base, runner distribution, slot binaries, unit template, brokers and `issuer.json` belong to root.
+Each slot root grants writes only to its own group. The sticky bit protects the root-owned runner
+entries while allowing the runner to write its workspace, diagnostics and GitHub credentials. The unit
+uses `ProtectProc=invisible`, `NoNewPrivileges=true`, and a per-slot `PrivateTmp`. It keeps the normal
+`/proc` system files available to build tools. The JIT token is delivered through a private temp file and
+the runner's environment input so that it stays out of the process command line. Different UIDs protect
+process environments even for slot processes outside the runner unit's `/proc` mount.
+
+Each account has a lingering systemd user manager and a rootless Docker daemon. The runner sets
+`DOCKER_HOST=unix:///run/user/<uid>/docker.sock`. The Docker CLI shim routes the Actions job container's
+automatic socket mount to the same daemon. Compose and Actions service containers also use that daemon.
+The account's Docker data and build cache live under `/var/lib/gh-runner-slots/gh-runner-slot<N>/docker`.
+The role checks that the slot cannot write to the rootful socket and that its own daemon reports
+rootless mode with the systemd cgroup v2 driver. Registry and production network access depend on the
+host's separate credential and network policy. A job can use credentials available in its own slot.
+
+The Ubuntu host needs cgroup v2, systemd controller delegation, user namespaces, and disjoint
+subordinate UID and GID ranges. This role installs Docker CE's rootless extras, `uidmap`,
+`dbus-user-session`, `slirp4netns` and `fuse-overlayfs`, and enables `kernel.unprivileged_userns_clone`
+where present. Where AppArmor restricts unprivileged user namespaces (Ubuntu 24.04), the role installs
+a profile that allows `userns` for `/usr/bin/rootlesskit` only, and checks every prerequisite
+(`slot-prereq.yml`) before the layout changes. The daemon chooses the
+storage driver available for the local filesystem. Docker documents kernel 5.11+ for `overlay2` and
+4.18+ for `fuse-overlayfs`. Published host ports below 1024 require separate configuration. This role
+leaves the host's privileged port threshold in place.
+[Docker rootless prerequisites and limitations](https://docs.docker.com/engine/security/rootless/troubleshoot/)
+
+Set `github_runner_release_slot: 5` on the five-slot host and supply
+`github_runner_release_issuer_caller` and `github_runner_release_issuer_key` through inventory and
+sync-secrets. The release caller and key must differ from the CI caller and key. The issuer owns the
+routing policy. With isolation or a release slot enabled the role checks these effective labels.
+`github_runner_slot_extra_labels` can describe the layout explicitly. An empty mapping uses the defaults.
+
+| Slots | Labels |
+| --- | --- |
+| 1 and 2 | `self-hosted`, `netcup-ci`, `netcup`, `netcup-bulk`, `netcup-heavy-bulk` |
+| 3 and 4 | `self-hosted`, `netcup-ci`, `netcup`, `netcup-heavy` |
+| 5 | `self-hosted`, `netcup-deploy` |
+
+In isolation mode each slot reads a mode `0600` key file behind a root-owned directory accessible only
+to its group. CI slots receive the CI key and the release slot receives the release key. The client
+selects the caller and key path using the slot number in the validated runner name.
+
+To roll back execution isolation, drain the host, set `github_runner_slot_isolation: false` and, because the
+release key then sits in the shared file, `github_runner_release_slot_exposure_acknowledged: true`; the
+role refuses a release slot on the shared layout otherwise. Then apply.
+The shared `github_runner_user` rejoins the `docker` group and uses system Docker. The apply stops the
+isolated user managers, disables lingering, removes the isolated key files and restores one shared
+`issuer.key`. Keep the release slot, labels and release caller configured. With a release slot the
+shared file contains both caller keys, so jobs under the shared account can read both. The locked slot
+accounts and subordinate IDs are retained so Docker stores can be reused. Set
+`github_runner_slot_isolation_purge_data: true` during rollback to delete the isolated home directories
+and their Docker stores explicitly. The root-only archive retains prior runner workspaces separately;
+an apply removes archived trees older than `github_runner_archive_retention_days` (default 14).
+
+Operational cautions:
+
+- Rollback with a release slot leaves both caller keys in one file readable by the shared account, so
+  CI job code can read the release key. Treat that state as transient and rotate the release caller key
+  (new Proton value, issuer and host) before isolation is switched on again.
+- The switch to isolation removes every container left on the shared Docker daemon, so none outlives the
+  change with its former access. Jobs that ran under the shared account could already have changed the
+  host (sudoers, systemd units, authorized_keys, setuid files). Compare the host against its known
+  baseline before the release key is delivered for the first time.
+- Drain the host for every apply on an isolated layout, not only for the switch: a changed unit template
+  or issuer configuration restarts every active slot, which ends a job still running after the stop timeout.
+- The switch removes all containers on the host's rootful Docker daemon, not only runner leftovers, and the
+  AppArmor profile lets any local user run `rootlesskit` with a user namespace (root controls its
+  `local/` override).
+- `/proc` is not hidden between slots on the host; separate UIDs are the boundary. Kernel unprivileged
+  user namespaces are an accepted exposure of rootless Docker.
+- An apply with isolation or a release slot expects the release key to be supplied; `--check` runs skip
+  only what depends on files an earlier apply creates.

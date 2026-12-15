@@ -1,0 +1,69 @@
+---
+- name: Validate the slot switches and release label reservation
+  ansible.builtin.assert:
+    that:
+      - github_runner_slot_isolation is boolean
+      - github_runner_slot_isolation_purge_data is boolean
+      - github_runner_release_slot is integer and github_runner_release_slot in [0, 5]
+      - "'netcup-deploy' not in (github_runner_labels.split(',') | map('lower') | list)"
+      - >-
+        'netcup-deploy' not in (github_runner_slot_extra_labels | dict2items
+        | rejectattr('key', 'equalto', github_runner_release_slot) | map(attribute='value')
+        | join(',') | lower | split(','))
+    fail_msg: The optional release runner is slot 5 and only that slot can carry netcup-deploy.
+
+- name: Require the issuer broker and a supported slot layout
+  ansible.builtin.assert:
+    that:
+      - github_runner_base_dir == '/opt/gh-runner'
+      - github_runner_user != 'root' and github_runner_user is not match('^gh-runner-slot[0-9]+$')
+      - github_runner_jit_broker == 'issuer'
+      - github_runner_slots is integer and 1 <= github_runner_slots <= 5
+      - github_runner_release_slot == 0 or (github_runner_slots == 5 and 5 not in github_runner_retired_slots)
+      - github_runner_release_slot != 0 or github_runner_slots < 5 or 5 in github_runner_retired_slots
+    fail_msg: Slot isolation and dedicated release routing require the issuer broker. Slot 5 is reserved for releases.
+  when: github_runner_slot_isolation or github_runner_release_slot != 0
+
+- name: Refuse a release slot on the shared layout unless the exposure is acknowledged
+  # Without isolation every job runs as the account that owns the shared key file, which then holds the release
+  # key too: a CI job could sign as the release caller. Only a deliberate rollback may accept that.
+  ansible.builtin.assert:
+    that:
+      - github_runner_slot_isolation or github_runner_release_slot_exposure_acknowledged is sameas true
+    fail_msg: >-
+      A release slot without github_runner_slot_isolation puts the release key where CI job code can read it.
+      Set github_runner_release_slot_exposure_acknowledged: true only for a deliberate, temporary rollback and
+      rotate the release caller key before isolation is switched on again.
+  when: github_runner_release_slot != 0
+
+- name: Validate each slot against the issuer's release routing layout
+  ansible.builtin.assert:
+    that:
+      - >-
+        (github_runner_labels.split(',') + (_slot_labels.get(item, '') | split(',') | reject('equalto', '') | list))
+        | sort == (['self-hosted'] + _github_runner_issuer_slot_labels[item].split(',')) | sort
+    fail_msg: >-
+      Slot {{ item }} must have the routing labels from the issuer layout. With slot isolation or a
+      release slot set github_runner_labels to self-hosted; the other labels come from the layout.
+  vars:
+    _slot_labels: "{{ github_runner_slot_extra_labels or _github_runner_issuer_slot_labels }}"
+  loop: "{{ range(1, github_runner_slots + 1) | reject('in', github_runner_retired_slots) | list }}"
+  when: github_runner_slot_isolation or github_runner_release_slot != 0
+
+- name: Validate the release caller and signing key
+  ansible.builtin.assert:
+    that:
+      - github_runner_release_issuer_caller is string
+      - github_runner_release_issuer_caller is match('^[A-Za-z0-9._-]{1,80}$')
+      - github_runner_release_issuer_caller != github_runner_issuer_caller
+      - github_runner_release_issuer_key is string
+      - github_runner_release_issuer_key | length >= 32
+      - github_runner_release_issuer_key | length <= 128
+      - github_runner_release_issuer_key is match('^[A-Za-z0-9._~+/=-]+\Z')
+      - github_runner_release_issuer_key | list | unique | length >= 10
+      - github_runner_release_issuer_key != github_runner_issuer_key
+    # No no_log: a failed assert shows the condition text and fail_msg, never the variable values.
+    fail_msg: >-
+      The release caller must differ from the CI caller, and the release signing key must differ from the CI key
+      and be 32 to 128 characters of [A-Za-z0-9._~+/=-] with at least ten distinct characters.
+  when: github_runner_release_slot != 0

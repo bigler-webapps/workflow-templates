@@ -1,0 +1,22 @@
+[Unit]
+Description=Rootless Docker for the GitHub runner slot
+
+[Service]
+Type=notify
+NotifyAccess=all
+# Keep the daemon configuration and data under this user. CLI traffic is local only.
+ExecStart=/usr/bin/dockerd-rootless.sh --host=unix://%t/docker.sock --data-root=%h/docker --exec-opt native.cgroupdriver=systemd
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+Delegate=yes
+# As the upstream rootless unit: no start or stop timeout (a stopping daemon waits for its containers), and no
+# artificial file-descriptor, process or task limits that rootful Docker never had.
+TimeoutSec=0
+LimitNOFILE=infinity
+LimitNPROC=infinity
+TasksMax=infinity
+KillMode=mixed
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

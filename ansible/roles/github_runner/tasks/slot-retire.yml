@@ -1,0 +1,59 @@
+---
+- name: Stop and disable the unused isolated runner instance
+  become: true
+  ansible.builtin.systemd:
+    name: "gh-runner@{{ item }}.service"
+    state: stopped
+    enabled: false
+  register: _github_runner_retired_unit
+  failed_when: >-
+    _github_runner_retired_unit is failed and
+    'Could not find the requested service' not in (_github_runner_retired_unit.msg | default(''))
+  when: item not in _github_runner_active_slots
+
+- name: Check whether the isolated user manager has a bus
+  become: true
+  ansible.builtin.stat:
+    path: "/run/user/{{ _slot_uid }}/bus"
+    get_checksum: false
+    get_mime: false
+  register: _github_runner_retired_bus
+
+- name: Stop and disable the retired account's rootless Docker unit
+  become: true
+  become_user: "{{ _slot_account }}"
+  ansible.builtin.systemd:
+    name: gh-runner-docker.service
+    scope: user
+    state: stopped
+    enabled: false
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ _slot_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ _slot_uid }}/bus"
+  when: _github_runner_retired_bus.stat.issock | default(false)
+
+- name: Check whether the isolated account has lingering enabled
+  become: true
+  ansible.builtin.stat:
+    path: "/var/lib/systemd/linger/{{ _slot_account }}"
+  register: _github_runner_retired_linger
+
+- name: Disable lingering for the isolated account
+  become: true
+  ansible.builtin.command:
+    argv: [loginctl, disable-linger, "{{ _slot_account }}"]
+  changed_when: true
+  when: _github_runner_retired_linger.stat.exists
+
+- name: Stop the isolated account's user manager and Docker daemon
+  become: true
+  ansible.builtin.systemd:
+    name: "user@{{ _slot_uid }}.service"
+    state: stopped
+
+- name: Remove the slot home and image store on explicit rollback purge
+  become: true
+  ansible.builtin.file:
+    path: "/var/lib/gh-runner-slots/{{ _slot_account }}"
+    state: absent
+  when: not github_runner_slot_isolation and github_runner_slot_isolation_purge_data

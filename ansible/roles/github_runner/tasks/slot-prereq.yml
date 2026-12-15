@@ -1,0 +1,76 @@
+---
+# Everything rootless Docker needs from the host, checked BEFORE the layout changes: a missing prerequisite must stop
+# the apply while the old layout is still in place, not after the previous tree has been archived.
+- name: Install rootless Docker and user-manager prerequisites
+  become: true
+  ansible.builtin.apt:
+    name:
+      - acl
+      - apparmor
+      - dbus-user-session
+      - docker-ce-rootless-extras
+      - fuse-overlayfs
+      - slirp4netns
+      - uidmap
+    state: present
+
+- name: Check for the unified cgroup v2 hierarchy
+  ansible.builtin.stat:
+    path: /sys/fs/cgroup/cgroup.controllers
+  register: _github_runner_cgroup_v2
+
+- name: Require usable cgroup v2 delegation
+  ansible.builtin.assert:
+    that: _github_runner_cgroup_v2.stat.exists
+    fail_msg: Isolated runner slots require the unified cgroup v2 hierarchy.
+
+- name: Check for the distro's user namespace sysctl
+  ansible.builtin.stat:
+    path: /proc/sys/kernel/unprivileged_userns_clone
+  register: _github_runner_userns
+
+- name: Enable unprivileged user namespaces where the distro exposes the switch
+  become: true
+  ansible.posix.sysctl:
+    name: kernel.unprivileged_userns_clone
+    value: "1"
+    sysctl_file: /etc/sysctl.d/90-gh-runner-rootless.conf
+    sysctl_set: true
+  when: _github_runner_userns.stat.exists
+
+# Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor: an executable may create one only when a
+# profile allows `userns`. docker-ce-rootless-extras ships /usr/bin/rootlesskit without that profile, so the daemon
+# would fail to start. The profile below grants exactly that one permission to that one executable.
+- name: Check whether AppArmor restricts unprivileged user namespaces
+  ansible.builtin.stat:
+    path: /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+  register: _github_runner_userns_apparmor
+
+- name: Check for the AppArmor 4.0 policy ABI the profile is written against
+  ansible.builtin.stat:
+    path: /etc/apparmor.d/abi/4.0
+  register: _github_runner_apparmor_abi
+
+- name: Allow the rootlesskit executable to create its user namespace
+  become: true
+  ansible.builtin.copy:
+    src: apparmor-usr.bin.rootlesskit
+    dest: /etc/apparmor.d/usr.bin.rootlesskit
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - _github_runner_userns_apparmor.stat.exists
+    - _github_runner_apparmor_abi.stat.exists
+
+# Loaded on every apply (apparmor_parser -r is idempotent): an apply that failed between the copy and the load must not
+# leave the profile on disk but not in the kernel.
+- name: Load the rootlesskit AppArmor profile
+  become: true
+  ansible.builtin.command:
+    argv: [apparmor_parser, -r, /etc/apparmor.d/usr.bin.rootlesskit]
+  changed_when: false
+  when:
+    - _github_runner_userns_apparmor.stat.exists
+    - _github_runner_apparmor_abi.stat.exists
+    - not ansible_check_mode

@@ -12,6 +12,10 @@ tag, not `@main`. The current stable tag is v2.22.0.
 
 ## [Unreleased]
 
+### Added
+
+- The GitHub runner role can give each CI slot its own system account, rootless Docker daemon and signing-key file. A dedicated release slot uses separate routing labels and an issuer caller (WFT-CI-71, WM-SEC-58).
+
 ## [2.22.0] - 2026-12-10
 
 ### Added

@@ -1,0 +1,50 @@
+---
+- name: Verify the slot cannot open the local rootful Docker socket
+  become: true
+  become_user: "{{ _slot_account }}"
+  ansible.builtin.command:
+    argv: [test, "!", -w, /run/docker.sock]
+  changed_when: false
+
+- name: Enable lingering for the slot user
+  become: true
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ _slot_account }}"]
+    creates: "/var/lib/systemd/linger/{{ _slot_account }}"
+
+- name: Start the slot user manager
+  become: true
+  ansible.builtin.systemd:
+    name: "user@{{ _slot_uid }}.service"
+    state: "{{ 'restarted' if _github_runner_delegation.changed else 'started' }}"
+
+- name: Start and enable Docker in the slot user manager
+  become: true
+  become_user: "{{ _slot_account }}"
+  ansible.builtin.systemd:
+    name: gh-runner-docker.service
+    scope: user
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if _github_runner_docker_unit.changed else 'started' }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ _slot_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ _slot_uid }}/bus"
+
+- name: Verify the slot socket serves rootless Docker with cgroup v2
+  become: true
+  become_user: "{{ _slot_account }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/docker
+      - --host
+      - "unix:///run/user/{{ _slot_uid }}/docker.sock"
+      - info
+      - --format
+      - '{% raw %}{{ .CgroupVersion }} {{ .CgroupDriver }} {{ json .SecurityOptions }}{% endraw %}'
+  register: _github_runner_docker_info
+  changed_when: false
+  failed_when: >-
+    _github_runner_docker_info.rc != 0 or
+    not _github_runner_docker_info.stdout.startswith('2 systemd ') or
+    '"name=rootless"' not in _github_runner_docker_info.stdout

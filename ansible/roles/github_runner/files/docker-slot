@@ -1,0 +1,23 @@
+#!/bin/bash
+# The Actions runner hardcodes a host socket mount in its job container.
+# Redirect that mount to the same rootless daemon used by its Docker CLI.
+set -euo pipefail
+
+if [[ ${1:-} == create ]]; then
+    if [[ ! ${DOCKER_HOST:-} =~ ^unix:///run/user/[0-9]+/docker\.sock$ ]]; then
+        echo 'Slot Docker socket is not configured' >&2
+        exit 1
+    fi
+    args=()
+    for arg in "$@"; do
+        case "$arg" in
+            /var/run/docker.sock:/var/run/docker.sock|/var/run/docker.sock:/var/run/docker.sock:*)
+                arg="${DOCKER_HOST#unix://}:${arg#*:}"
+                ;;
+        esac
+        args+=("$arg")
+    done
+    set -- "${args[@]}"
+fi
+
+exec /usr/bin/docker "$@"

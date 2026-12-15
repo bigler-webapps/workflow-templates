@@ -1,4 +1,12 @@
 ---
+- name: Require local Unix sockets for rootful Docker on isolated runner hosts
+  ansible.builtin.assert:
+    that: >-
+      docker_daemon_options.get('hosts', ['fd://'])
+      | difference(['fd://', 'unix:///run/docker.sock', 'unix:///var/run/docker.sock']) | length == 0
+    fail_msg: Isolated runner hosts must not publish the rootful Docker API over the network.
+  when: github_runner_slot_isolation | default(false)
+
 - name: Install Docker (requires root)
   become: true
   block:
