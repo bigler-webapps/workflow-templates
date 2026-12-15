@@ -10,7 +10,10 @@ Deliverables in this repository (WM-SEC-58 scope items 2-6) in the `github_runne
 - Each slot runs as its own system user. No slot user is in the `docker` group.
 - Runner binaries, the unit template, the broker script and the issuer client belong to root and are not writable by a slot user.
 - A rootless Docker daemon per slot user, reachable by that slot's jobs only. That includes Actions `services:`, `container:` jobs and `docker compose`.
-- Slot 5 is labelled exactly `self-hosted`, `netcup-deploy`. No other slot carries `netcup-deploy`.
+- The slot labels follow the WM-SEC-58 item 4 layout:
+  - slots 1 and 2: `self-hosted`, `netcup-ci`, `netcup`, `netcup-bulk`, `netcup-heavy-bulk`;
+  - slots 3 and 4: `self-hosted`, `netcup-ci`, `netcup`, `netcup-heavy`;
+  - slot 5: exactly `self-hosted`, `netcup-deploy`.
 - The slot-5 issuer caller key is readable only by the slot-5 user.
 - One flag returns the host to today's rootful layout through the same apply.
 - All of it defaults off, so hosts that do not set the new variables are unchanged.
