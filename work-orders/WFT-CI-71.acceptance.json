@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-71",
+  "criteria": [
+    {
+      "id": "WFT-CI-71-T1",
+      "type": "T",
+      "scope": "runner-roles"
+    }
+  ]
+}
