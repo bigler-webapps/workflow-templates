@@ -148,17 +148,137 @@ class WftCi31StructuralTests(unittest.TestCase):
             "the description-expression guard must detect the mutation",
         )
 
-    def test_auth_smoke_is_gated_only_by_the_opt_in_input(self):
+    def test_auth_smoke_is_gated_by_the_opt_in_input_and_the_tailnet(self):
         self.assertIsNotNone(AUTH_STEP)
         assert AUTH_STEP is not None
         self.assertIsNotNone(
             re.search(
-                r"^      - name: Auth smoke .*\n        if: \$\{\{ inputs\.auth-smoke \}\}\n",
+                r"^      - name: Auth smoke \(opt-in\) .*\n"
+                r"        if: \$\{\{ inputs\.auth-smoke && env\.HAS_TS == 'true' \}\}\n",
                 PROBE_JOB,
                 re.MULTILINE,
             )
         )
         self.assertNotIn("always()", AUTH_STEP.group("body"))
+
+    def test_auth_smoke_runs_only_with_a_tailnet(self):
+        self.assertIn("env.HAS_TS == 'true'", auth_step_body())
+        mutated = WORKFLOW.replace(
+            "if: ${{ inputs.auth-smoke && env.HAS_TS == 'true' }}",
+            "if: ${{ inputs.auth-smoke }}",
+            1,
+        )
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the smoke gate")
+        self.assertNotIn("env.HAS_TS == 'true'", auth_step_body(mutated))
+
+    def test_visible_skip_warning_exists_for_the_no_tailnet_case(self):
+        def skip_step(workflow):
+            match = re.search(
+                r"^      - name: Skip auth smoke [^\n]*\n(?P<body>.*?)(?=^      - name:|\Z)",
+                slice_probe_job(workflow),
+                re.MULTILINE | re.DOTALL,
+            )
+            if match is None:
+                raise AssertionError("auth smoke skip step not found")
+            return match.group("body")
+
+        body = skip_step(WORKFLOW)
+        self.assertIn("if: ${{ inputs.auth-smoke && env.HAS_TS != 'true' }}", body)
+        self.assertIn("::warning title=Auth smoke skipped::", body)
+        self.assertIn("did NOT run", body)
+        self.assertLess(
+            PROBE_JOB.index("- name: Skip auth smoke"),
+            PROBE_JOB.index("- name: Auth smoke (opt-in)"),
+        )
+        mutated = WORKFLOW.replace("::warning title=Auth smoke skipped::", "::notice ", 1)
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the warning")
+        self.assertNotIn("::warning", skip_step(mutated))
+
+    def test_staging_domain_is_mapped_to_the_tailnet_ip(self):
+        body = auth_step_body()
+        self.assertIn("'--host-resolver-rules=MAP ' + domain + ' ' + ip", body)
+        self.assertIn('-e SMOKE_DOMAIN="${DOMAIN}"', body)
+        self.assertIn('-e SMOKE_IP="${TS_IP}"', body)
+        self.assertIn("process.env.SMOKE_DOMAIN", body)
+        self.assertIn("process.env.SMOKE_IP", body)
+        self.assertIn("SMOKE_DOMAIN, SMOKE_IP and SMOKE_SPKI must all be set", body)
+        mutated = WORKFLOW.replace(
+            "                '--host-resolver-rules=MAP ' + domain + ' ' + ip,\n",
+            "",
+            1,
+        )
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the mapping arg")
+        self.assertNotIn("--host-resolver-rules=MAP", auth_step_body(mutated))
+
+    def test_certificate_relaxation_is_limited_to_the_staging_origin(self):
+        bare_flag = re.compile(r"--ignore-certificate-errors(?!-spki-list)")
+
+        def relaxes_every_host(body):
+            return "ignoreHTTPSErrors" in body or bare_flag.search(body) is not None
+
+        body = auth_step_body()
+        self.assertIn("'--ignore-certificate-errors-spki-list=' + spki", body)
+        self.assertIn('-e SMOKE_SPKI="${SMOKE_SPKI}"', body)
+        self.assertIn('-servername "${DOMAIN}"', body)
+        self.assertIn('-connect "${TS_IP}:443"', body)
+        self.assertFalse(relaxes_every_host(body))
+
+        # The pin must be read from the tailnet origin, not from the public name.
+        mutated = WORKFLOW.replace(
+            '-connect "${TS_IP}:443"',
+            '-connect "${DOMAIN}:443"',
+            1,
+        )
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the s_client connect target")
+        self.assertNotIn('-connect "${TS_IP}:443"', auth_step_body(mutated))
+
+        for injected in (
+            "            const browser = await chromium.launch({ ignoreHTTPSErrors: true,",
+            "            const browser = await chromium.launch({ args: ['--ignore-certificate-errors'],",
+        ):
+            mutated = WORKFLOW.replace(
+                "            const browser = await chromium.launch({",
+                injected,
+                1,
+            )
+            self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the launch call")
+            self.assertTrue(relaxes_every_host(auth_step_body(mutated)))
+
+    def test_js_missing_input_guard_fails_closed(self):
+        guard = re.compile(
+            r"^            if \(!domain \|\| !ip \|\| !spki\) \{\n"
+            r"(?:              .*\n)*?"
+            r"              process\.exit\(1\);\n"
+            r"            \}\n",
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(guard.search(auth_step_body()))
+        mutated = WORKFLOW.replace("              process.exit(1);\n", "", 1)
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the JS guard exit")
+        self.assertIsNone(
+            guard.search(auth_step_body(mutated)),
+            "the JS guard test must reject a guard that no longer exits",
+        )
+
+    def test_bash_empty_spki_guard_fails_closed(self):
+        guard = re.compile(
+            r"^          if \[ -z \"\$\{SMOKE_SPKI\}\" \]; then\n"
+            r"(?:            .*\n)*?"
+            r"            exit 1\n"
+            r"          fi\n",
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(guard.search(auth_step_body()))
+        # Anchor on the SPKI guard itself: an earlier step in the file also ends
+        # in "exit 1 / fi", so an unanchored replace would hit the wrong place.
+        start = WORKFLOW.index('if [ -z "${SMOKE_SPKI}" ]; then')
+        end = WORKFLOW.index("          fi\n", start)
+        mutated = WORKFLOW[:start] + WORKFLOW[start:end].replace("            exit 1\n", "", 1) + WORKFLOW[end:]
+        self.assertNotEqual(mutated, WORKFLOW, "fixture setup did not match the bash guard exit")
+        self.assertIsNone(
+            guard.search(auth_step_body(mutated)),
+            "the bash guard test must reject a guard that no longer exits",
+        )
 
     def test_auth_smoke_is_appended_after_the_existing_probe(self):
         self.assertLess(

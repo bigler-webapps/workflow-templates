@@ -95,3 +95,15 @@ The workflow-templates push to `main` needs no SLOT. Register `in-review` after 
 2026-12-16: Written by the Infra Expertenchat after the operator's request ("Würde ich angehen" on the open-WO list).
 
 Gate #1 approved by the operator 2026-12-16 ("Alle drei freigeben", Infra Expertenchat).
+## Completion
+
+Tier 2 · tests: staging-health affected set (auth smoke + probe), 30/30 green via `tests.py --wo WFT-CI-72 --select`.
+
+- Implementation: smoke step now `if: inputs.auth-smoke && env.HAS_TS == 'true'`; new visible `::warning` skip step for the no-tailnet case (no Cloudflare fallback). Chromium launches with `--host-resolver-rules=MAP <domain> <TS_IP>` (Host and SNI stay real) and `--ignore-certificate-errors-spki-list=<pin>`; the pin is the SPKI hash of the origin leaf certificate read over the tailnet with the real SNI. No `ignoreHTTPSErrors`, no bare `--ignore-certificate-errors`. Assertions, selectors, image and Playwright version unchanged. The step logs `Smoke target: ... (mapped to <TS_IP> over the tailnet)`.
+- Writer: `claude/sonnet effort medium level L2` (codex disabled, no credits; claude_subscription after a fresh `writer-proof.py` run). Fix round: `native writer last resort` (sonnet; codex disabled, claude_subscription proof stale `other_drive_write`, claude_api unfunded). The native import reported `BOUNDARY-VIOLATION: .git/FETCH_HEAD` (a git bookkeeping file touched by a concurrent fetch; the writer had no shell and `git status` shows only the two assigned files plus the two foreign paths); the Orchestrator read the diff in full instead of the import attestation.
+- Review round 1 (one round, `review-lenses.py`): requirements agy/gemini-4-hydrogen-medium (no findings); engineering claude/haiku; tests agy/gemini-4-hydrogen-medium. 7 raised, 3 accepted (tests defect x2: missing `-connect` assertion, missing fail-closed guard tests; engineering nit: SPKI comment wording), worst accepted: defect. Rejected: skip step green instead of red (Part A requires a visible warning like the probe), `pipefail` claim (step starts with `set -euo pipefail`), duplicate-gate-test nit x2 (WO requires a mutation case per guard), live-run citation (already planned).
+- Accepted fixes joined the landing as a small in-scope change (comment and test-only), see the self-check; no second review round.
+- Pin trust: the pin is read from the same tailnet endpoint (trust on first use, same trust as the probe's `-k`), limited to that certificate key; a repo-variable pin was not adopted (out of scope).
+- Pre-existing red: none in the staging-health scope. Foreign open paths: `.github/scripts/prebuilt_static_target.py`, `.github/scripts/test_prebuilt_static_target.py` (open WOs CI-10 / WFT-CI-45 / WFT-CI-55 / WFT-CI-57 / WFT-CI-68 / WFT-INF-4); left untouched.
+- Part B: accurate.
+- Live evidence: pending (one `Staging Health` dispatch in survey_app on `develop` after the landing push).

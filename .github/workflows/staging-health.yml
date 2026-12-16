@@ -250,8 +250,14 @@ jobs:
           printf '%s\n' "${last_body}"
           exit 1
 
+      - name: Skip auth smoke - no Tailscale credentials
+        if: ${{ inputs.auth-smoke && env.HAS_TS != 'true' }}
+        run: |
+          echo "::warning title=Auth smoke skipped::The auth smoke was requested but did NOT run: TS_HEALTH_OAUTH_CLIENT_ID / TS_HEALTH_OAUTH_SECRET not found, so the staging origin is unreachable over the tailnet. There is no Cloudflare fallback (Bot Fight Mode blocks the headless browser)."
+          echo "Skipped - no tailnet path to the staging origin. This is a skipped check, not a pass."
+
       - name: Auth smoke (opt-in) - login renders a translated error, not a raw code
-        if: ${{ inputs.auth-smoke }}
+        if: ${{ inputs.auth-smoke && env.HAS_TS == 'true' }}
         env:
           DOMAIN: ${{ steps.domain.outputs.domain }}
           LOGIN_PATH: ${{ inputs.login-path }}
@@ -263,11 +269,29 @@ jobs:
           const { chromium } = require('playwright');
 
           const url = process.env.SMOKE_URL;
+          const domain = process.env.SMOKE_DOMAIN;
+          const ip = process.env.SMOKE_IP;
+          const spki = process.env.SMOKE_SPKI;
           const BARE_CODE = /^[a-z][a-z0-9_]*$/;
           const KIT_KEY = /^Auth\./;
 
           (async () => {
-            const browser = await chromium.launch();
+            if (!domain || !ip || !spki) {
+              console.error('SMOKE FAILED: SMOKE_DOMAIN, SMOKE_IP and SMOKE_SPKI must all be set.');
+              process.exit(1);
+            }
+            // Only the staging domain is mapped to the tailnet IP (Host header and
+            // TLS SNI keep the real name). The origin presents a Cloudflare origin
+            // certificate; Chromium applies the SPKI allow-list to any host presenting
+            // that exact key, so trust is relaxed for the origin certificate key (read
+            // from the tailnet origin), not for a hostname. Third-party hosts present
+            // other keys and keep normal certificate checks.
+            const browser = await chromium.launch({
+              args: [
+                '--host-resolver-rules=MAP ' + domain + ' ' + ip,
+                '--ignore-certificate-errors-spki-list=' + spki,
+              ],
+            });
             let exitCode = 1;
             try {
               const page = await browser.newPage();
@@ -310,10 +334,22 @@ jobs:
             process.exit(exitCode);
           })();
           NODE
+          # SPKI pin of the origin leaf certificate, read over the tailnet with the
+          # real SNI. A pipeline failure exits non-zero (pipefail); an empty result
+          # fails explicitly below.
+          SMOKE_SPKI=$(openssl s_client -connect "${TS_IP}:443" -servername "${DOMAIN}" </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)
+          if [ -z "${SMOKE_SPKI}" ]; then
+            echo "::error title=Auth smoke failed::Could not compute the SPKI pin of the origin certificate at ${TS_IP}:443 for ${DOMAIN}."
+            exit 1
+          fi
+          echo "Smoke target: https://${DOMAIN}${LOGIN_PATH}  (mapped to ${TS_IP} over the tailnet)"
           docker run --rm --network host \
             --user "$(id -u):$(id -g)" \
             -e HOME=/tmp \
             -e SMOKE_URL="https://${DOMAIN}${LOGIN_PATH}" \
+            -e SMOKE_DOMAIN="${DOMAIN}" \
+            -e SMOKE_IP="${TS_IP}" \
+            -e SMOKE_SPKI="${SMOKE_SPKI}" \
             -v "${SMOKE_DIR}:/workspace" \
             -w /workspace \
             mcr.microsoft.com/playwright:v1.63.0-noble \
