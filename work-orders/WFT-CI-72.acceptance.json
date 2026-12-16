@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-72",
+  "criteria": [
+    {
+      "id": "WFT-CI-72-T1",
+      "type": "T",
+      "scope": "staging-health",
+      "select": ".github/scripts/test_staging_health_auth_smoke.py"
+    }
+  ]
+}
