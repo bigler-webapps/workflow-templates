@@ -93,3 +93,5 @@ The workflow-templates push to `main` needs no SLOT. Register `in-review` after 
 ## Gate record
 
 2026-12-16: Written by the Infra Expertenchat after the operator's request ("Würde ich angehen" on the open-WO list).
+
+Gate #1 approved by the operator 2026-12-16 ("Alle drei freigeben", Infra Expertenchat).
