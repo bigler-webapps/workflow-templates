@@ -172,7 +172,7 @@ class CaptureFreshnessShellTests(unittest.TestCase):
                 for key, value in {'${{ inputs.e2e-capture-gate }}': 'true', '${{ inputs.e2e-playwright-image }}': 'image', '${{ inputs.frontend-path }}': 'frontend', '${{ github.workspace }}': root.as_posix(), '${{ inputs.e2e-seed-command }}': 'seed', '${{ inputs.e2e-capture-command }}': 'capture'}.items():
                     script = script.replace(key, value)
                 script = 'PATH="$PWD/bin:/usr/bin:/bin"; export PATH\n[ "$(command -v docker)" = "$PWD/bin/docker" ] || exit 99\n' + script
-                env = dict(os.environ, MODE=mode, FIXTURE=fixture.as_posix(), SECOND_FIXTURE=second_fixture.as_posix(), CAPTURE_OUTPUT_PATH=output.as_posix(), GITHUB_STEP_SUMMARY=(root / 'summary').as_posix(), E2E_APP_CONTAINER='app')
+                env = dict(os.environ, CI_CONTAINER_USER='1000:1000', MODE=mode, FIXTURE=fixture.as_posix(), SECOND_FIXTURE=second_fixture.as_posix(), CAPTURE_OUTPUT_PATH=output.as_posix(), GITHUB_STEP_SUMMARY=(root / 'summary').as_posix(), E2E_APP_CONTAINER='app')
                 env.pop('BASH_ENV', None)
                 result = subprocess.run([CAPTURE_BASH, '--noprofile', '--norc', '-c', script], cwd=root, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)

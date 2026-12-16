@@ -376,14 +376,30 @@ class WftCi30StructuralTests(unittest.TestCase):
         # host's own UID/GID is the fix, not a per-file cleanup step.
         for name in ("Install Playwright dependencies", "Playwright specs", "Playwright quarantine specs", "Capture E2E screens and report"):
             step = step_body(E2E_JOB, name)
-            self.assertIn('--user "$(id -u):$(id -g)" \\', step, f"{name} must run as the host UID, not the image default (root)")
+            self.assertIn('--user "$CI_CONTAINER_USER" \\', step, f"{name} must run as the chosen container user (host UID, or container root on a rootless slot), not whatever the image defaults to")
             self.assertIn("-e HOME=/tmp \\", step, f"{name} needs HOME set -- an arbitrary UID has no /etc/passwd entry, breaking pnpm/npm's config resolution")
+        self.assertNotIn('--user "$(id -u):$(id -g)"', E2E_JOB, "the host uid is chosen once, in the user step")
+
+    def test_the_container_user_is_the_host_uid_except_on_a_rootless_docker_slot(self):
+        # In a rootless slot the slot user is uid 0 inside the daemon's user namespace: the host uid maps to a
+        # sub-uid and cannot write the bind-mounted checkout (EACCES in "Install Playwright dependencies").
+        step = step_body(E2E_JOB, "Choose the user of containers that write the bind-mounted checkout")
+        self.assertIn('container_user="$(id -u):$(id -g)"', step)
+        self.assertIn("security_options=\"$(docker info --format '{{.SecurityOptions}}')\"", step)
+        # Fail closed: an empty or failing `docker info` must stop the step, never silently pick a user.
+        self.assertIn('[ -z "$security_options" ]', step)
+        self.assertIn("::error::docker info returned no security options", step)
+        self.assertIn("exit 1", step)
+        self.assertIn("set -euo pipefail", step)
+        self.assertIn('*name=rootless*) container_user="0:0" ;;', step)
+        self.assertIn('echo "CI_CONTAINER_USER=$container_user" >> "$GITHUB_ENV"', step)
+        self.assertLess(E2E_JOB.index("- name: Choose the user of containers"), E2E_JOB.index("- name: Install Playwright dependencies"))
 
     def test_assertion_fails_if_a_step_drops_the_user_override(self):
-        mutated = E2E_JOB.replace('--user "$(id -u):$(id -g)" \\\n            -e HOME=/tmp \\\n', "", 1)
+        mutated = E2E_JOB.replace('--user "$CI_CONTAINER_USER" \\\n            -e HOME=/tmp \\\n', "", 1)
         self.assertNotEqual(mutated, E2E_JOB, "fixture setup did not match live user/home lines")
         step = step_body(mutated, "Install Playwright dependencies")
-        self.assertNotIn('--user "$(id -u):$(id -g)"', step)
+        self.assertNotIn('--user "$CI_CONTAINER_USER"', step)
 
     def test_playwright_containers_mount_the_full_checkout_not_just_frontend(self):
         # Live-confirmed on kerzenziehen's ci-test/WFT-CI-30 run: the capture
@@ -411,7 +427,7 @@ class WftCi30StructuralTests(unittest.TestCase):
         # Live-confirmed on kerzenziehen's ci-test/WFT-CI-30 run:
         # `corepack enable` tries to write a SYSTEM-WIDE symlink
         # (/usr/bin/pnpx), which needs root -- directly conflicting with
-        # --user "$(id -u):$(id -g)" above. `npx` needs no shim install at
+        # --user "$CI_CONTAINER_USER" above. `npx` needs no shim install at
         # all (it caches in $HOME, which is writable), so it is the only
         # invocation compatible with running as a non-root, host-matching UID.
         step = step_body(E2E_JOB, "Install Playwright dependencies")
@@ -1174,6 +1190,7 @@ class WftCi37CaptureGateTests(unittest.TestCase):
                     ENUM_STATUS=str(enum_status),
                     RESEED_STATUS=str(reseed_status),
                     CAPTURE_STATUS=str(capture_status),
+                    CI_CONTAINER_USER="1000:1000",
                     E2E_APP_CONTAINER="app",
                     APP_PORT="8000",
                 )
@@ -1366,6 +1383,7 @@ class WftCi38SpecFailureTests(unittest.TestCase):
                 E2E_APP_CONTAINER="app",
                 APP_PORT="8000",
                 E2E_MAIL_PW_ARGS="",
+                CI_CONTAINER_USER="1000:1000",
                 E2E_SPEC_FILES=selection,
             )
             env.pop("BASH_ENV", None)

@@ -30,7 +30,10 @@ class WftCi25StructuralTests(unittest.TestCase):
         self.assertNotIn("Publish backend image to GHCR", BACKEND_JOB)
         self.assertNotIn("publish_backend_image", BACKEND_JOB)
         self.assertNotIn("Checkout workflow-templates (for composite actions)", BACKEND_JOB)
-        self.assertNotIn(".wt-checkout", BACKEND_JOB)
+        # `.wt-checkout` is no longer absent: the worker-limit helper scripts come from a workflow-templates checkout of that
+        # name ("Checkout workflow-templates (for worker limits)"). Nothing of the publish path may use it.
+        self.assertNotIn("Checkout workflow-templates (for composite actions)", BACKEND_JOB)
+        self.assertNotIn(".wt-checkout/.github/actions", BACKEND_JOB)
         self.assertNotIn("publish-backend-image", BACKEND_JOB)
 
     def test_assertion_fails_if_the_publish_step_is_reintroduced(self):

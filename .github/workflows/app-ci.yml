@@ -667,6 +667,24 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
 
+      - name: Choose the user of containers that write the bind-mounted checkout
+        # On a rootless Docker slot the slot user is uid 0 inside the daemon's user namespace and the host uid maps
+        # to a sub-uid that cannot write the checkout, so container root is the checkout owner there (WM-SEC-58).
+        # Everywhere else the container keeps the host uid and gid.
+        run: |
+          set -euo pipefail
+          # A failing `docker info` fails the step (set -e) and an empty answer is refused: the user is never guessed.
+          security_options="$(docker info --format '{{.SecurityOptions}}')"
+          if [ -z "$security_options" ]; then
+            echo "::error::docker info returned no security options; cannot tell whether the daemon is rootless"
+            exit 1
+          fi
+          container_user="$(id -u):$(id -g)"
+          case "$security_options" in
+            *name=rootless*) container_user="0:0" ;;
+          esac
+          echo "CI_CONTAINER_USER=$container_user" >> "$GITHUB_ENV"
+
       - name: Build full app image
         env:
           HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
@@ -802,7 +820,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --network host \
-            --user "$(id -u):$(id -g)" \
+            --user "$CI_CONTAINER_USER" \
             -e HOME=/tmp \
             -v "${{ github.workspace }}:/workspace" \
             -v "${{ github.workspace }}/.git:/workspace/.git:ro" \
@@ -888,7 +906,7 @@ jobs:
               OUTPUT_ARGS=" --output '$OUTPUT_SUBDIR'"
             fi
             if docker run --rm --network container:"$E2E_APP_CONTAINER" \
-              --user "$(id -u):$(id -g)" \
+              --user "$CI_CONTAINER_USER" \
               -e HOME=/tmp \
               -e PLAYWRIGHT_BASE_URL="http://127.0.0.1:8000" \
               -e E2E_RESEED=runner \
@@ -957,7 +975,7 @@ jobs:
             # string, to avoid a nested double-quote breaking the outer string.
             OUTPUT_SUBDIR="test-results/$(printf '%03d' "$idx")-$(echo "$f" | tr '/' '-')"
             docker run --rm --network container:"$E2E_APP_CONTAINER" \
-              --user "$(id -u):$(id -g)" \
+              --user "$CI_CONTAINER_USER" \
               -e HOME=/tmp \
               -e PLAYWRIGHT_BASE_URL="http://127.0.0.1:8000" \
               -e E2E_RESEED=runner \
@@ -1076,7 +1094,7 @@ jobs:
           PY
           }
           CELLS="$(docker run --rm --network host \
-            --user "$(id -u):$(id -g)" \
+            --user "$CI_CONTAINER_USER" \
             -e HOME=/tmp \
             -v "${{ github.workspace }}:/workspace" \
             -v "${{ github.workspace }}/.git:/workspace/.git:ro" \
@@ -1110,7 +1128,7 @@ jobs:
             fi
             if ! capture_marker="$(mktemp)"; then capture_marker=""; fi
             docker run --rm --network container:"$E2E_APP_CONTAINER" \
-              --user "$(id -u):$(id -g)" \
+              --user "$CI_CONTAINER_USER" \
               -e HOME=/tmp \
               -e PLAYWRIGHT_BASE_URL="http://127.0.0.1:8000" \
               -e E2E_RESEED=runner \
