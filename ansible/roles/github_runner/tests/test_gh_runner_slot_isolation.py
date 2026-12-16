@@ -90,7 +90,9 @@ def test_each_slot_has_its_own_user_manager_and_docker_paths():
     assert user["groups"] == "" and user["append"] is False
     assert user["shell"] == "/usr/sbin/nologin"
     assert runner.count("PrivateTmp=true") == 1
-    assert "ProtectProc=invisible" in runner and "NoNewPrivileges=true" in runner
+    # PID 1 must stay readable: the Actions runner opens /proc/1/cgroup to create a job container network.
+    assert "ProtectProc=default" in runner and "ProtectProc=invisible" not in runner
+    assert "NoNewPrivileges=true" in runner
     assert "--jitconfig" not in runner and "ACTIONS_RUNNER_INPUT_JITCONFIG" in runner
 
     config = identities["Point each runner at its own runtime socket"]["ansible.builtin.copy"]
@@ -493,3 +495,24 @@ def test_actions_job_container_mount_is_rewritten_for_its_own_daemon(tmp_path):
     command = ["bash", str(wrapper), "create", "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", "example"]
     output = subprocess.check_output(command, env={"DOCKER_HOST": socket}, text=True)
     assert output.splitlines() == ["create", "-v", "/run/user/905/docker.sock:/var/run/docker.sock:ro", "example"]
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash") or os.geteuid() == 0, reason="requires bash as a non-root user")
+def test_slot_docker_uses_its_own_socket_when_a_script_strips_the_environment(tmp_path):
+    # The release build gives docker only PATH/HOME/TMP*; without the default it would use the rootful socket.
+    wrapper = tmp_path / "docker"
+    source = (ROLE / "files/docker-slot").read_text(encoding="utf-8")
+    wrapper.write_text(source.replace("exec /usr/bin/docker", "exec /usr/bin/env"), encoding="utf-8")
+    stripped = subprocess.check_output(["bash", str(wrapper)], env={"PATH": "/usr/bin:/bin"}, text=True).splitlines()
+    assert f"DOCKER_HOST=unix:///run/user/{os.geteuid()}/docker.sock" in stripped
+    explicit = {"PATH": "/usr/bin:/bin", "DOCKER_HOST": "unix:///run/user/905/docker.sock"}
+    kept = subprocess.check_output(["bash", str(wrapper)], env=explicit, text=True).splitlines()
+    assert "DOCKER_HOST=unix:///run/user/905/docker.sock" in kept
+    assert sum(line.startswith("DOCKER_HOST=") for line in kept) == 1
+    # An empty value counts as unset, and the job-container mount rewrite then uses the defaulted socket.
+    empty = subprocess.check_output(["bash", str(wrapper)], env={"PATH": "/usr/bin:/bin", "DOCKER_HOST": ""}, text=True)
+    assert f"DOCKER_HOST=unix:///run/user/{os.geteuid()}/docker.sock" in empty.splitlines()
+    wrapper.write_text(source.replace("exec /usr/bin/docker", "exec printf '%s\\n'"), encoding="utf-8")
+    mount = ["bash", str(wrapper), "create", "-v", "/var/run/docker.sock:/var/run/docker.sock", "example"]
+    created = subprocess.check_output(mount, env={"PATH": "/usr/bin:/bin"}, text=True).splitlines()
+    assert created[2] == f"/run/user/{os.geteuid()}/docker.sock:/var/run/docker.sock"

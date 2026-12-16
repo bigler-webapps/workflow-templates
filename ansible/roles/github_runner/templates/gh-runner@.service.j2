@@ -18,7 +18,12 @@ User=gh-runner-slot%i
 Group=gh-runner-slot%i
 EnvironmentFile=/etc/gh-runner-slots/%i.env
 Environment=PATH={{ github_runner_base_dir }}/rootless-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ProtectProc=invisible
+# The Actions runner reads /proc/1/cgroup when it creates a job's container
+# network. Hiding other processes (the invisible mode) also hides PID 1, so every job with a service or job
+# container failed at "Initialize containers" (verified on the host with
+# systemd-run: also with BindReadOnlyPaths=/proc/1/cgroup). The environments of
+# other slots stay private through their different UIDs, not through this setting.
+ProtectProc=default
 NoNewPrivileges=true
 UMask=0077
 ExecStartPre=/bin/bash -c 'exec /usr/bin/timeout 30 /usr/bin/docker info >/dev/null'

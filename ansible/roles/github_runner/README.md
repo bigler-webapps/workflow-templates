@@ -166,10 +166,13 @@ changes already made by jobs that ran with root-equivalent privileges.
 The base, runner distribution, slot binaries, unit template, brokers and `issuer.json` belong to root.
 Each slot root grants writes only to its own group. The sticky bit protects the root-owned runner
 entries while allowing the runner to write its workspace, diagnostics and GitHub credentials. The unit
-uses `ProtectProc=invisible`, `NoNewPrivileges=true`, and a per-slot `PrivateTmp`. It keeps the normal
-`/proc` system files available to build tools. The JIT token is delivered through a private temp file and
-the runner's environment input so that it stays out of the process command line. Different UIDs protect
-process environments even for slot processes outside the runner unit's `/proc` mount.
+uses `NoNewPrivileges=true` and a per-slot `PrivateTmp`, with the default `/proc` view: the Actions runner
+reads `/proc/1/cgroup` when it creates a job's container network, and `ProtectProc=invisible` (also with a
+bind of that file) made every job with a service or job container fail at "Initialize containers". The JIT
+token is delivered through a private temp file and the runner's environment input so that it stays out of
+the process command line. Different UIDs protect process environments; jobs can read the command lines of
+every host process, other slots' and root's included, so no secret may be passed on a command line. The Docker CLI shim also defaults `DOCKER_HOST` to the slot's own socket when a script passes a
+minimal environment (the release build does).
 
 Each account has a lingering systemd user manager and a rootless Docker daemon. The runner sets
 `DOCKER_HOST=unix:///run/user/<uid>/docker.sock`. The Docker CLI shim routes the Actions job container's
