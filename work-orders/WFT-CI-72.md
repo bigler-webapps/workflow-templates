@@ -106,4 +106,5 @@ Tier 2 · tests: staging-health affected set (auth smoke + probe), 30/30 green v
 - Pin trust: the pin is read from the same tailnet endpoint (trust on first use, same trust as the probe's `-k`), limited to that certificate key; a repo-variable pin was not adopted (out of scope).
 - Pre-existing red: none in the staging-health scope. Foreign open paths: `.github/scripts/prebuilt_static_target.py`, `.github/scripts/test_prebuilt_static_target.py` (open WOs CI-10 / WFT-CI-45 / WFT-CI-55 / WFT-CI-57 / WFT-CI-68 / WFT-INF-4); left untouched.
 - Part B: accurate.
-- Live evidence: pending (one `Staging Health` dispatch in survey_app on `develop` after the landing push).
+- Live evidence: `Staging Health` workflow_dispatch in survey_app on `develop`, run 49918136992, green after the landing push (56732ea). Log: `Smoke target: https://staging-survey.bigler-consult.ch/login (mapped to 100.100.1.1 over the tailnet)`, `Login form rendered`, `Error message: "Die Anmeldung ist fehlgeschlagen."`, `SMOKE PASSED: a translated sentence was shown.`; the skip steps were skipped.
+- Landing SHAs: ca8bce5 (code), 56732ea (register in-review); closing doc commit marks `done`.
