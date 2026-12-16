@@ -481,10 +481,9 @@
 - name: Deploy issuer client configuration
   become: true
   ansible.builtin.copy:
-    content: >-
-      {{ ({'host': github_runner_issuer_host, 'port': github_runner_issuer_port, 'caller': github_runner_issuer_caller}
-          | combine({'release_slot': github_runner_release_slot, 'release_caller': github_runner_release_issuer_caller}
-                    if github_runner_release_slot else {})) | to_json }}{{ '\n' }}
+    # Double-quoted YAML on one line: the trailing \n must be a real newline. A folded block with a Jinja
+    # '\n' wrote the two characters backslash and n (seen on netcup-runner-1, 2026-12-16).
+    content: "{{ ({'host': github_runner_issuer_host, 'port': github_runner_issuer_port, 'caller': github_runner_issuer_caller} | combine({'release_slot': github_runner_release_slot, 'release_caller': github_runner_release_issuer_caller} if github_runner_release_slot else {})) | to_json }}\n"
     dest: "{{ github_runner_base_dir }}/issuer.json"
     owner: root
     group: root
@@ -518,10 +517,8 @@
   # is exposed to job code in that slot. Rollback preserves both callers in one shared file.
   become: true
   ansible.builtin.copy:
-    content: >-
-      {{ (github_runner_release_issuer_key if item != 0 and item == github_runner_release_slot else
-          ({'ci': github_runner_issuer_key, 'release': github_runner_release_issuer_key} | to_json)
-          if item == 0 and github_runner_release_slot else github_runner_issuer_key) ~ '\n' }}
+    # Double-quoted YAML on one line, see the issuer configuration task: the trailing \n is a real newline.
+    content: "{{ (github_runner_release_issuer_key if item != 0 and item == github_runner_release_slot else ({'ci': github_runner_issuer_key, 'release': github_runner_release_issuer_key} | to_json) if item == 0 and github_runner_release_slot else github_runner_issuer_key) }}\n"
     dest: "{{ github_runner_base_dir }}/{{ 'issuer-keys/' ~ item ~ '/key' if item else 'issuer.key' }}"
     owner: "{{ 'gh-runner-slot' ~ item if item else github_runner_user }}"
     group: "{{ 'gh-runner-slot' ~ item if item else github_runner_user }}"

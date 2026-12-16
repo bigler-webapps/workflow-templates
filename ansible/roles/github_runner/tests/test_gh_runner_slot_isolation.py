@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from jinja2 import StrictUndefined
+from jinja2 import Environment, StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
 
@@ -209,6 +209,24 @@ def test_issuer_selects_caller_and_key_by_slot_in_both_layouts(tmp_path, capsys,
     else:
         assert not (tmp_path / "issuer-keys").exists()
         assert (tmp_path / "issuer.key").is_file()
+
+
+@pytest.mark.parametrize("name", ["Deploy issuer client configuration", "Deploy issuer caller key"])
+def test_issuer_files_end_in_a_real_newline_not_an_escape_in_the_template_text(name):
+    # Jinja decodes '\n' in an expression, so a render test cannot see the difference; Ansible's own templating
+    # wrote the two characters backslash and n into issuer.json and the key files (netcup-runner-1, 2026-12-16).
+    # The newline must be a YAML-decoded character of the task's content, never an expression inside it.
+    raw = yaml.safe_load((ROLE / "tasks/ci.yml").read_text(encoding="utf-8"))
+    content = next(task for task in raw if task["name"] == name)["ansible.builtin.copy"]["content"]
+    assert isinstance(content, str) and content.endswith("}}\n")
+    assert "\\" not in content and "'\n'" not in content
+    plain = Environment(undefined=StrictUndefined, keep_trailing_newline=True)  # strings, not native types
+    plain.filters.update(ENV.filters)
+    for values in (context(github_runner_slot_isolation=True, github_runner_release_slot=5),
+                   context(github_runner_slot_isolation=False, github_runner_release_slot=5)):
+        for item in (0, 1, 5):
+            text = plain.from_string(content).render(**values, item=item)
+            assert text.endswith("\n") and text.count("\n") == 1 and "\\" not in text
 
 
 def test_rollback_reenables_shared_user_and_retains_data_by_default():
