@@ -497,6 +497,87 @@ def test_actions_job_container_mount_is_rewritten_for_its_own_daemon(tmp_path):
     assert output.splitlines() == ["create", "-v", "/run/user/905/docker.sock:/var/run/docker.sock:ro", "example"]
 
 
+def test_slot_daemon_runs_in_its_own_namespace_behind_a_root_owned_wrapper():
+    unit = (ROLE / "files/gh-runner-docker.service").read_text(encoding="utf-8")
+    # Published ports are only allocated from the slot's range when dockerd runs inside RootlessKit's namespace.
+    assert "Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false\n" in unit
+    path = re.search(r"^Environment=PATH=(\S+)$", unit, re.MULTILINE)[1].split(":")
+    wrapper_dir = f"{DEFAULTS['github_runner_base_dir']}/dockerd-bin"
+    assert path[0] == wrapper_dir and "/usr/bin" in path
+    # The unit hardcodes the base directory because the isolation policy fixes it.
+    assert "github_runner_base_dir == '/opt/gh-runner'" in (ROLE / "tasks/slot-policy.yml").read_text(encoding="utf-8")
+    # The daemon is still started by the upstream script, which resolves `dockerd` through that PATH.
+    assert "ExecStart=/usr/bin/dockerd-rootless.sh " in unit
+
+    identities = tasks("slot-users.yml")
+    directory = identities["Create the immutable path for the slot dockerd wrapper"]["ansible.builtin.file"]
+    install = identities["Give each slot daemon its own published-port range"]["ansible.builtin.copy"]
+    values = context(github_runner_slot_isolation=True)
+    assert render(directory["path"], **values) == wrapper_dir
+    assert render(install["dest"], **values) == f"{wrapper_dir}/dockerd"
+    for attrs in (directory, install):
+        assert attrs["owner"] == attrs["group"] == "root" and int(attrs["mode"], 8) & 0o022 == 0
+    assert install["src"] == "dockerd-slot" and identities["Give each slot daemon its own published-port range"]["become"]
+
+    start = tasks("slot-docker.yml")["Start and enable Docker in the slot user manager"]["ansible.builtin.systemd"]
+    assert "_github_runner_dockerd_wrapper.changed" in start["state"]
+    for changed in (True, False):
+        state = render(start["state"], _github_runner_docker_unit={"changed": False},
+                       _github_runner_dockerd_wrapper={"changed": changed})
+        assert state == ("restarted" if changed else "started")
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="requires a POSIX sh")
+def test_each_slot_gets_a_disjoint_port_range_below_the_host_ephemeral_range(tmp_path):
+    range_file = tmp_path / "ip_local_port_range"
+    uid_map = tmp_path / "uid_map"
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    # Inside RootlessKit's user namespace the process is uid 0 and `id -un` says "root": the wrapper must not
+    # use it. A host account lookup by the mapped uid is what identifies the slot.
+    (stub / "id").write_text('#!/bin/sh\necho root\n', encoding="utf-8")
+    (stub / "getent").write_text(
+        '#!/bin/sh\n[ "$1" = passwd ] && [ "$2" = "$FAKE_UID" ] && echo "$FAKE_USER:x:$2:$2::/home:/usr/sbin/nologin"\n'
+        "exit 0\n", encoding="utf-8")
+    for name in ("id", "getent"):
+        (stub / name).chmod(0o755)
+    source = (ROLE / "files/dockerd-slot").read_text(encoding="utf-8")
+    assert source.count("/proc/sys/net/ipv4/ip_local_port_range") == 1
+    assert source.count("/proc/self/uid_map") == 1 and "id -un" not in source.replace("`id -un`", "")
+    script = tmp_path / "dockerd"
+    script.write_text(source.replace("/proc/sys/net/ipv4/ip_local_port_range", str(range_file))
+                      .replace("/proc/self/uid_map", str(uid_map))
+                      .replace("exec /usr/bin/dockerd", "exec printf '%s\\n'"), encoding="utf-8")
+
+    def run(user, host_uid="905", mapping=None):
+        range_file.write_text("unchanged\n", encoding="utf-8")
+        uid_map.write_text(mapping if mapping is not None else f"         0        {host_uid}          1\n"
+                           "         1     231072      65536\n", encoding="utf-8")
+        env = {"PATH": f"{stub}:/usr/bin:/bin", "FAKE_USER": user, "FAKE_UID": host_uid}
+        return subprocess.run(["sh", str(script), "--host=unix:///x.sock"], env=env, capture_output=True, text=True)
+
+    ranges = []
+    for slot in range(1, 6):
+        result = run(f"gh-runner-slot{slot}")
+        assert result.returncode == 0 and result.stdout.splitlines() == ["--host=unix:///x.sock"]
+        first, last = map(int, range_file.read_text(encoding="utf-8").split())
+        assert last - first == 3999
+        ranges.append((first, last))
+    assert ranges[0] == (10000, 13999) and ranges[4] == (26000, 29999)
+    assert all(a[1] < b[0] for a, b in zip(ranges, ranges[1:]))
+    assert ranges[0][0] > 9999 and ranges[-1][1] < 32768  # the host's own ephemeral range starts at 32768
+
+    for user in ("root", "gh-runner", "gh-runner-slot0", "gh-runner-slot6", "gh-runner-slot10", "gh-runner-slot1x", ""):
+        result = run(user)
+        assert result.returncode != 0 and result.stdout == "", user
+        assert range_file.read_text(encoding="utf-8") == "unchanged\n", user
+    # An unreadable or malformed map never reaches the account lookup.
+    for mapping in ("", "         1     231072      65536\n", "         0   abc   1\n"):
+        result = run("gh-runner-slot1", mapping=mapping)
+        assert result.returncode != 0 and result.stdout == "", mapping
+        assert range_file.read_text(encoding="utf-8") == "unchanged\n", mapping
+
+
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("bash") or os.geteuid() == 0, reason="requires bash as a non-root user")
 def test_slot_docker_uses_its_own_socket_when_a_script_strips_the_environment(tmp_path):
     # The release build gives docker only PATH/HOME/TMP*; without the default it would use the rootful socket.

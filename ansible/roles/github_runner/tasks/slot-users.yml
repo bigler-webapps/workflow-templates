@@ -145,6 +145,25 @@
     group: root
     mode: "0755"
 
+- name: Create the immutable path for the slot dockerd wrapper
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/dockerd-bin"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Give each slot daemon its own published-port range
+  become: true
+  ansible.builtin.copy:
+    src: dockerd-slot
+    dest: "{{ github_runner_base_dir }}/dockerd-bin/dockerd"
+    owner: root
+    group: root
+    mode: "0755"
+  register: _github_runner_dockerd_wrapper
+
 - name: Apply the system manager configuration before starting user managers
   ansible.builtin.meta: flush_handlers
 

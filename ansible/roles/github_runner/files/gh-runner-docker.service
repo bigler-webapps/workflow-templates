@@ -7,6 +7,11 @@ NotifyAccess=all
 # Keep the daemon configuration and data under this user. CLI traffic is local only.
 ExecStart=/usr/bin/dockerd-rootless.sh --host=unix://%t/docker.sock --data-root=%h/docker --exec-opt native.cgroupdriver=systemd
 Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+# dockerd runs inside RootlessKit's own network namespace (no detached namespace), where the root-owned wrapper
+# first on PATH can give this slot its own published-port range (see files/dockerd-slot). The base directory is
+# fixed to /opt/gh-runner while isolation is on (tasks/slot-policy.yml).
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false
+Environment=PATH=/opt/gh-runner/dockerd-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Delegate=yes
 # As the upstream rootless unit: no start or stop timeout (a stopping daemon waits for its containers), and no
 # artificial file-descriptor, process or task limits that rootful Docker never had.

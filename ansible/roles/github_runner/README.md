@@ -178,6 +178,22 @@ Each account has a lingering systemd user manager and a rootless Docker daemon. 
 `DOCKER_HOST=unix:///run/user/<uid>/docker.sock`. The Docker CLI shim routes the Actions job container's
 automatic socket mount to the same daemon. Compose and Actions service containers also use that daemon.
 The account's Docker data and build cache live under `/var/lib/gh-runner-slots/gh-runner-slot<N>/docker`.
+
+Published container ports (`-p 5432`, `-p 127.0.0.1::8000`) are bound by each daemon's RootlessKit in the one host
+network namespace. So that two slots never pick the same random port, every slot daemon allocates from its own
+range, slot N: `10000+(N-1)*4000` to `+3999` (slots 1-5, 10000-29999, below the host's ephemeral range 32768-60999).
+A root-owned wrapper (`<base>/dockerd-bin/dockerd`, first on the daemon's PATH) writes the range to
+`net.ipv4.ip_local_port_range` and then execs `/usr/bin/dockerd`. It runs inside RootlessKit's user namespace, where
+the process is uid 0, so it takes the slot from the host uid that namespace root maps to (`/proc/self/uid_map`, then
+the account name) and refuses to start for anything that is not `gh-runner-slot1`-`5`. dockerd reads the range at
+start, and only inside RootlessKit's own namespace may a slot user write it, so the unit sets
+`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` (the upstream default `true` keeps dockerd in the host namespace
+and the write fails with EACCES). Consequences, measured on `netcup-runner-1` with a throwaway daemon of the same
+configuration: a published port is reachable from a `--network host` job container at `127.0.0.1:<port>` and from
+the host; a `postgres` pull took 26.6 s instead of 23.7 s (about 12% slower); `--network host` now means the slot's
+own network namespace, not the host's, so a job no longer reaches host loopback services; and the range also bounds
+the outbound source ports of everything in that namespace (4000 per slot). Do not run other listeners in
+10000-29999 on a runner host. A changed wrapper restarts every slot daemon, so apply only while no job runs.
 The role checks that the slot cannot write to the rootful socket and that its own daemon reports
 rootless mode with the systemd cgroup v2 driver. Registry and production network access depend on the
 host's separate credential and network policy. A job can use credentials available in its own slot.

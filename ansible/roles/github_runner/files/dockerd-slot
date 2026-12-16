@@ -1,0 +1,38 @@
+#!/bin/sh
+# Start the slot's rootless dockerd with a port range of its own.
+#
+# All slot daemons publish container ports through RootlessKit, which binds them in the one host network
+# namespace. Without a range per slot every daemon allocates from the start of the host's ephemeral range and
+# two slots running a job with a published port collide ("address already in use"). dockerd reads
+# net.ipv4.ip_local_port_range when it starts, so the slot's range is written into its own network namespace
+# first. This only works with DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false (set in the unit): with the
+# detached namespace dockerd would run in the host namespace, where a slot user may not write the setting.
+#
+# Slot N (1-5) gets 10000+(N-1)*4000 .. +3999, below the host's own ephemeral range (32768-60999). Anything
+# else refuses to start, so the daemon never runs with an unintended range. The range also bounds the outbound
+# source ports of everything inside the slot's namespace, hence 4000 ports per slot.
+#
+# This runs inside RootlessKit's user namespace, where the process is uid 0 and `id -un` says "root". The slot
+# is therefore taken from the host uid that namespace uid 0 maps to.
+set -eu
+
+uid=$(awk '$1 == 0 { print $2; exit }' /proc/self/uid_map)
+case "$uid" in
+    '' | *[!0-9]*)
+        echo "dockerd-slot: cannot read the host uid of the namespace root" >&2
+        exit 1
+        ;;
+esac
+user=$(getent passwd "$uid" | cut -d: -f1 || true)
+case "$user" in
+    gh-runner-slot[1-5]) slot=${user#gh-runner-slot} ;;
+    *)
+        echo "dockerd-slot: not a runner slot account (host uid '$uid', name '$user')" >&2
+        exit 1
+        ;;
+esac
+
+first=$((10000 + (slot - 1) * 4000))
+last=$((first + 3999))
+echo "$first $last" > /proc/sys/net/ipv4/ip_local_port_range
+exec /usr/bin/dockerd "$@"

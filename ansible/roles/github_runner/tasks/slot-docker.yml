@@ -26,7 +26,10 @@
     scope: user
     daemon_reload: true
     enabled: true
-    state: "{{ 'restarted' if _github_runner_docker_unit.changed else 'started' }}"
+    # A changed unit or wrapper restarts the slot daemon and with it the containers of a running job: apply only
+    # while no job runs. (A run that fails after the copy but before this restart leaves the old daemon running
+    # until the next restart; check `systemctl --user show` on the slot after a failed apply.)
+    state: "{{ 'restarted' if (_github_runner_docker_unit.changed or _github_runner_dockerd_wrapper.changed) else 'started' }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ _slot_uid }}"
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ _slot_uid }}/bus"
