@@ -4,7 +4,6 @@ Accepted review findings that a WO deliberately did not fix (`orchestrate-codex`
 
 | Date | Source WO | File | Finding | Severity |
 |---|---|---|---|---|
-| 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/templates/gh-runner@.service.j2 | UMask=0077 on isolated slots can break job containers or tools running as a non-root user that share files with the runner user. Not observed; check at the item 7 and 8 runs. | nit |
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/templates/gh-runner@.service.j2 | /proc is not hidden between slots (no hidepid); separate UIDs are the only boundary, as documented in the README. | defect |
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/tasks/ci.yml | Slots 1 to 4 share one CI caller key (issuer binds caller to slot class, not slot); a compromised slot can sign as another CI slot. | defect |
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/tasks/ci.yml | The NodeSource and Docker apt keyrings are fetched without a pinned fingerprint. Unchanged from before this WO. | defect |

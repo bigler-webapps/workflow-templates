@@ -93,6 +93,8 @@ def test_each_slot_has_its_own_user_manager_and_docker_paths():
     # PID 1 must stay readable: the Actions runner opens /proc/1/cgroup to create a job container network.
     assert "ProtectProc=default" in runner and "ProtectProc=invisible" not in runner
     assert "NoNewPrivileges=true" in runner
+    # Checkout files must stay world-readable inside the private work dir (0600 broke COPY-without-chown image reads).
+    assert "UMask=0022\n" in runner and "UMask=0077" not in runner
     assert "--jitconfig" not in runner and "ACTIONS_RUNNER_INPUT_JITCONFIG" in runner
 
     config = identities["Point each runner at its own runtime socket"]["ansible.builtin.copy"]
@@ -143,6 +145,34 @@ def test_shared_files_and_runner_distribution_are_protected():
                      if task["name"] == "Allow slot writes while protecting root-owned directory entries")
     assert slot_mode["owner"] == "root" and slot_mode["mode"] == "1770"
     assert render(slot_mode["group"], _slot_number=5) == "gh-runner-slot5"
+
+
+def test_a_new_slot_tree_revision_replaces_each_slot_tree_once_and_archives_the_old_workspace():
+    # Checkouts in an existing workspace keep their old file modes, so the umask change (0077 -> 0022) is only
+    # effective once the old tree (with its _work) has moved to the archive.
+    assert DEFAULTS["github_runner_slot_tree_revision"] == 2
+    values = context(github_runner_slot_isolation=True, _slot_number=3,
+                     _github_runner_slot_stage={"path": "/opt/gh-runner-archive/slot-3-x"})
+    version, base = values["github_runner_version"], values["github_runner_base_dir"]
+    slot_tasks = tasks("slot-runner.yml")
+    check = slot_tasks["Check the isolated slot's runner version"]
+    marker = f"{base}/slot-3/.role-runner-{version}-r2"
+    assert render(check["ansible.builtin.stat"]["path"], **values) == marker
+    # The marker an earlier apply left behind (no revision) no longer counts as installed.
+    assert render(check["ansible.builtin.stat"]["path"], **values) != f"{base}/slot-3/.role-runner-{version}"
+    bumped = values | {"github_runner_slot_tree_revision": 3}
+    assert render(check["ansible.builtin.stat"]["path"], **bumped) == f"{base}/slot-3/.role-runner-{version}-r3"
+    installer = slot_tasks["Install a new immutable runner copy without traversing the old job workspace"]
+    steps = {task["name"]: task for task in installer["block"]}
+    written = steps["Mark the immutable copy with its installed version"]["ansible.builtin.copy"]
+    assert render(written["dest"], **values) == f"/opt/gh-runner-archive/slot-3-x/.role-runner-{version}-r2"
+    assert written["owner"] == written["group"] == "root"
+    # An existing slot tree is moved whole (job workspace included) to the archive, never deleted in place.
+    move = steps["Save the previous workspace by moving the entire slot directory"]["ansible.builtin.command"]["argv"]
+    assert move[:3] == ["mv", "-T", "--"] and move[3].endswith("/slot-{{ _slot_number }}")
+    assert "-previous" in move[4] and installer["become"] is True
+    stopped = [name for name in steps if name.startswith("Stop the slot")]
+    assert list(steps).index(stopped[0]) < list(steps).index("Save the previous workspace by moving the entire slot directory")
 
 
 @pytest.mark.parametrize("isolation", [False, True])

@@ -65,6 +65,10 @@ github_runner_slot_isolation_purge_data: false
 github_runner_release_slot_exposure_acknowledged: false
 # Days the previous runner trees (with their job workspaces) stay in <base_dir>-archive before an apply removes them.
 github_runner_archive_retention_days: 14
+# Revision of the isolated slot trees. It is part of the marker the install step looks for, so raising it replaces
+# every slot tree once (the old tree, with its job workspace, moves to the archive above). Revision 2: the runner
+# umask changed from 0077 to 0022; checkouts kept in an existing workspace keep their old 0600 modes otherwise.
+github_runner_slot_tree_revision: 2
 
 # The five-slot issuer layout uses slot 5 for releases. Keep this and the
 # separate caller configured when rolling back execution isolation.

@@ -163,6 +163,12 @@ drop-in. Drain the host before switching layouts. The role moves the prior runne
 `/opt/gh-runner-archive` and installs from the verified distribution. Changing accounts cannot undo
 changes already made by jobs that ran with root-equivalent privileges.
 
+The slot units run with `UMask=0022`, so a checkout has the same file modes as on the shared layout (an image stage
+that `COPY`s files without `--chown` keeps their mode and its non-root user must be able to read them). A checkout
+kept in an existing workspace keeps its old modes, so `github_runner_slot_tree_revision` is part of the marker each
+slot tree is installed under: raising it replaces every slot tree once, during a drained apply, and moves the old
+tree with its `_work` into the archive.
+
 The base, runner distribution, slot binaries, unit template, brokers and `issuer.json` belong to root.
 Each slot root grants writes only to its own group. The sticky bit protects the root-owned runner
 entries while allowing the runner to write its workspace, diagnostics and GitHub credentials. The unit

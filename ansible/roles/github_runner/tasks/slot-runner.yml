@@ -2,7 +2,7 @@
 - name: Check the isolated slot's runner version
   become: true
   ansible.builtin.stat:
-    path: "{{ github_runner_base_dir }}/slot-{{ _slot_number }}/.role-runner-{{ github_runner_version }}"
+    path: "{{ github_runner_base_dir }}/slot-{{ _slot_number }}/.role-runner-{{ github_runner_version }}-r{{ github_runner_slot_tree_revision }}"
     get_checksum: false
     get_mime: false
     get_attributes: false
@@ -40,7 +40,7 @@
     - name: Mark the immutable copy with its installed version
       ansible.builtin.copy:
         content: "{{ github_runner_version }}\n"
-        dest: "{{ _github_runner_slot_stage.path }}/.role-runner-{{ github_runner_version }}"
+        dest: "{{ _github_runner_slot_stage.path }}/.role-runner-{{ github_runner_version }}-r{{ github_runner_slot_tree_revision }}"
         owner: root
         group: root
         mode: "0644"

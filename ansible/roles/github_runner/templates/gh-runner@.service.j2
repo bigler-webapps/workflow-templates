@@ -25,7 +25,11 @@ Environment=PATH={{ github_runner_base_dir }}/rootless-bin:/usr/local/sbin:/usr/
 # other slots stay private through their different UIDs, not through this setting.
 ProtectProc=default
 NoNewPrivileges=true
-UMask=0077
+# The checkout and build context must keep the modes of the shared layout (0644 files): an image stage that
+# COPYs files without --chown keeps their mode and the image user is not the owner, so a 0600 checkout made
+# every such file unreadable (hram backend tests, WM-SEC-58). The slot stays private through its slot
+# directory (mode 1770, root:gh-runner-slotN, no access for others) and its own UID, not through this mask.
+UMask=0022
 ExecStartPre=/bin/bash -c 'exec /usr/bin/timeout 30 /usr/bin/docker info >/dev/null'
 {% else %}
 User={{ github_runner_user }}
