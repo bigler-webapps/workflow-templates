@@ -84,7 +84,7 @@ def test_notification_id_list_different_id_set_is_a_change():
 
 def test_notification_unassigned_in_kuma_is_a_change():
     """`{"3": false}` means notification 3 is NOT assigned. Treating it as
-    assigned would stop detecting someone un-assigning a relay in the Kuma UI —
+    assigned would stop detecting someone un-assigning a channel in the Kuma UI —
     exactly the drift this sync exists to correct (CI-4 Risk 1)."""
     kwargs = base_kwargs(notificationIDList=[3])
     existing = existing_from(kwargs, notificationIDList={"3": False})
@@ -443,7 +443,7 @@ def test_multi_still_reports_ordinary_app_failures_normally(tmp_path, capsys, mo
     assert "Aborted:" not in err
 
 
-# --- CI-5: default + relay notification resolution ------------------------
+# --- CI-5: default + explicit notification resolution ------------------------
 #
 # Kuma does not apply a `default: true` notification to a monitor created
 # through the socket API, so every monitor the sync created had an
@@ -461,7 +461,7 @@ def test_load_default_notification_names_from_file(tmp_path):
         "  - name: discord-alerts\n"
         "    type: discord\n"
         "    default: true\n"
-        "  - name: claude-relay-main-prod\n"
+        "  - name: ops-webhook\n"
         "    type: webhook\n"
         "    default: false\n",
         encoding="utf-8",
@@ -476,35 +476,35 @@ def test_load_default_notification_names_missing_file_warns(tmp_path, capsys):
     assert "not found" in err
 
 
-def test_resolve_notification_ids_attaches_defaults_with_no_relay():
+def test_resolve_notification_ids_attaches_defaults_with_no_explicit_name():
     """A created monitor's kwargs must contain the default notification ids
-    even when it declares no explicit relay (CI-5 scope 1)."""
+    even when it declares no explicit notification_name (CI-5 scope 1)."""
     spec = {"name": "hram-frontend"}
     kuma_sync._resolve_notification_ids(spec, {}, [1, 2])
     assert spec["notification_ids"] == [1, 2]
 
 
-def test_resolve_notification_ids_unions_default_and_relay():
+def test_resolve_notification_ids_unions_default_and_explicit():
     """With an explicit notification_name, kwargs contain BOTH the default
-    ids and the resolved relay id (CI-5 scope 1)."""
-    spec = {"name": "hram-frontend", "notification_name": "claude-relay-main-prod"}
-    notifications_by_name = {"claude-relay-main-prod": 5}
+    ids and the resolved explicit id (CI-5 scope 1)."""
+    spec = {"name": "hram-frontend", "notification_name": "ops-webhook"}
+    notifications_by_name = {"ops-webhook": 5}
     kuma_sync._resolve_notification_ids(spec, notifications_by_name, [1])
     assert spec["notification_ids"] == [1, 5]
     assert "notification_name" not in spec  # popped, not just read
 
 
-def test_resolve_notification_ids_unresolvable_relay_keeps_defaults(capsys):
+def test_resolve_notification_ids_unresolvable_explicit_name_keeps_defaults(capsys):
     """An unknown notification_name warns and does NOT silently produce an
     empty assignment — the declared defaults still land."""
-    spec = {"name": "hram-frontend", "notification_name": "claude-relay-ghost"}
+    spec = {"name": "hram-frontend", "notification_name": "ghost-webhook"}
     kuma_sync._resolve_notification_ids(spec, {}, [1], monitor_name="hram-frontend")
     assert spec["notification_ids"] == [1]
     err = capsys.readouterr().err
-    assert "hram-frontend" in err and "claude-relay-ghost" in err and "not found" in err
+    assert "hram-frontend" in err and "ghost-webhook" in err and "not found" in err
 
 
-def test_resolve_notification_ids_no_defaults_no_relay_sets_empty_list():
+def test_resolve_notification_ids_no_defaults_no_explicit_name_sets_empty_list():
     """CI-8: neither defaults nor an explicit notification_name declared at
     all -- this is a deliberate "no channel" statement (INF-9's routine
     monitors), so notification_ids IS set, to an empty list, so a stale
@@ -515,25 +515,25 @@ def test_resolve_notification_ids_no_defaults_no_relay_sets_empty_list():
     assert spec["notification_ids"] == []
 
 
-def test_resolve_notification_ids_unresolvable_relay_and_no_defaults_protects_existing(capsys):
+def test_resolve_notification_ids_unresolvable_explicit_name_and_no_defaults_protects_existing(capsys):
     """CI-5 property preserved under CI-8: an explicit notification_name WAS
     given but did not resolve, and there ARE no defaults either -- this
     reads as "probably broken" (typo, or notifications.yml misconfigured),
     not "deliberately empty", so notification_ids is NOT set at all and any
     existing Kuma-side assignment is left untouched."""
-    spec = {"name": "hram-frontend", "notification_name": "claude-relay-ghost"}
+    spec = {"name": "hram-frontend", "notification_name": "ghost-webhook"}
     kuma_sync._resolve_notification_ids(spec, {}, [], monitor_name="hram-frontend")
     assert "notification_ids" not in spec
     err = capsys.readouterr().err
-    assert "claude-relay-ghost" in err and "not found" in err
+    assert "ghost-webhook" in err and "not found" in err
 
 
 def test_resolve_notification_ids_list_resolves_all_entries_and_unions_defaults():
     """CI-6 item 1: a list of names resolves every entry, unioned with the
     declared defaults — the shape INF-9 needs (alert-email alongside an
-    already-declared claude-relay-<server> on the same monitor)."""
-    spec = {"name": "cockpit-frontend", "notification_name": ["claude-relay-main-prod", "alert-email"]}
-    notifications_by_name = {"claude-relay-main-prod": 5, "alert-email": 7}
+    already-declared machine channel on the same monitor)."""
+    spec = {"name": "cockpit-frontend", "notification_name": ["ops-webhook", "alert-email"]}
+    notifications_by_name = {"ops-webhook": 5, "alert-email": 7}
     kuma_sync._resolve_notification_ids(spec, notifications_by_name, [1])
     assert spec["notification_ids"] == [1, 5, 7]
     assert "notification_name" not in spec
@@ -541,9 +541,9 @@ def test_resolve_notification_ids_list_resolves_all_entries_and_unions_defaults(
 
 def test_resolve_notification_ids_string_form_still_works_unchanged():
     """The singular string form must resolve byte-identical to before — the
-    contract every existing caller (prod_relay in particular) relies on."""
-    spec = {"name": "hram-frontend", "notification_name": "claude-relay-main-prod"}
-    notifications_by_name = {"claude-relay-main-prod": 5}
+    contract every existing caller relies on."""
+    spec = {"name": "hram-frontend", "notification_name": "ops-webhook"}
+    notifications_by_name = {"ops-webhook": 5}
     kuma_sync._resolve_notification_ids(spec, notifications_by_name, [1])
     assert spec["notification_ids"] == [1, 5]
 
@@ -551,8 +551,8 @@ def test_resolve_notification_ids_string_form_still_works_unchanged():
 def test_resolve_notification_ids_list_with_one_unknown_name_warns_and_keeps_rest(capsys):
     """A mixed list with one unresolvable name warns and skips only that
     entry — the others, and the defaults, still apply."""
-    spec = {"name": "cockpit-frontend", "notification_name": ["claude-relay-main-prod", "ghost-channel"]}
-    notifications_by_name = {"claude-relay-main-prod": 5}
+    spec = {"name": "cockpit-frontend", "notification_name": ["ops-webhook", "ghost-channel"]}
+    notifications_by_name = {"ops-webhook": 5}
     kuma_sync._resolve_notification_ids(spec, notifications_by_name, [1], monitor_name="cockpit-frontend")
     assert spec["notification_ids"] == [1, 5]
     err = capsys.readouterr().err
@@ -590,13 +590,13 @@ def test_extra_entry_notification_name_flows_through_to_notification_id_list(tmp
         "  extra:\n"
         "    - name: main-prod-health-disk\n"
         "      url: http://main-prod.example.ts.net/health/disk\n"
-        "      notification_name: claude-relay-main-prod\n",
+        "      notification_name: ops-webhook\n",
         encoding="utf-8",
     )
     specs = kuma_sync.monitors_from_project_yaml(project_yaml)
-    assert specs[0]["notification_name"] == "claude-relay-main-prod"
+    assert specs[0]["notification_name"] == "ops-webhook"
 
-    notifications_by_name = {"claude-relay-main-prod": 9}
+    notifications_by_name = {"ops-webhook": 9}
     kuma_sync._resolve_notification_ids(specs[0], notifications_by_name, [1])
     kwargs = kuma_sync._build_monitor_kwargs(specs[0])
     assert kwargs["notificationIDList"] == [1, 9]
@@ -637,7 +637,7 @@ def test_build_monitor_kwargs_pops_the_stash_so_it_never_reaches_the_api():
     assert "_notifies_human_ungated" not in spec
 
 
-# --- INF-60: the actual regression -- a machine channel (claude-relay-*,
+# --- INF-60: the actual regression -- a machine channel (ops-webhook,
 # --- cockpit-webhook) must NOT count as "notifies a human ungated" --------
 
 
@@ -645,11 +645,11 @@ def test_notifies_human_ungated_true_for_alert_email():
     assert kuma_sync._notifies_human_ungated({"notification_name": "alert-email"}) is True
 
 
-def test_notifies_human_ungated_false_for_a_machine_relay():
-    """The actual INF-60 bug: claude-relay-<server> is a machine channel,
-    not a person's inbox."""
+def test_notifies_human_ungated_false_for_a_machine_channel():
+    """The actual INF-60 bug: a machine channel alone is not a person's
+    inbox."""
     assert kuma_sync._notifies_human_ungated(
-        {"notification_name": "claude-relay-main-prod"}
+        {"notification_name": "ops-webhook"}
     ) is False
 
 
@@ -662,18 +662,17 @@ def test_notifies_human_ungated_false_with_no_declaration_at_all():
 
 
 def test_notifies_human_ungated_true_when_the_human_channel_is_one_of_several():
-    """A monitor carrying both a machine relay and alert-email -- the human
+    """A monitor carrying both a machine channel and alert-email -- the human
     channel wins, list-form declaration (CI-6)."""
-    spec = {"notification_name": ["claude-relay-main-prod", "alert-email"]}
+    spec = {"notification_name": ["ops-webhook", "alert-email"]}
     assert kuma_sync._notifies_human_ungated(spec) is True
 
 
-def test_derived_production_monitor_with_only_claude_relay_resolves_to_zero_retries(tmp_path):
-    """The actual fitness-monitor-shaped regression this WO fixes: a normal
-    auto-derived production monitor, with prod_relay's claude-relay-<server>
-    auto-attached and nothing else declared, must resolve to max_retries=0 --
-    asserted against the real derivation's output (Risk 4), not a hand-built
-    spec dict."""
+def test_derived_production_monitor_carries_no_notification_name_and_resolves_to_zero_retries(tmp_path):
+    """A normal auto-derived production monitor carries no notification_name
+    (the retired per-server relay is no longer derived) and resolves to
+    max_retries=0 -- asserted against the real derivation's output, not a
+    hand-built spec dict."""
     project_yaml = tmp_path / "project.yaml"
     project_yaml.write_text(
         "project_name: fitness-monitor\n"
@@ -686,11 +685,62 @@ def test_derived_production_monitor_with_only_claude_relay_resolves_to_zero_retr
     )
     specs = kuma_sync.monitors_from_project_yaml(project_yaml)
     frontend = next(s for s in specs if s["name"] == "fitness-monitor-frontend")
-    assert frontend["notification_name"] == "claude-relay-main-prod"  # prod_relay, unchanged
+    assert all("notification_name" not in s for s in specs)
 
     frontend["_notifies_human_ungated"] = kuma_sync._notifies_human_ungated(frontend)
     kwargs = kuma_sync._build_monitor_kwargs(dict(frontend))
     assert kwargs["maxretries"] == 0
+
+
+def test_derived_production_monitor_with_declared_defaults_gets_them_without_warning(tmp_path, capsys):
+    """(a) The declared defaults still attach to a derived production monitor,
+    and no "not found" warning is logged for a retired channel."""
+    project_yaml = tmp_path / "project.yaml"
+    project_yaml.write_text(
+        "project_name: fitness-monitor\n"
+        "environments:\n"
+        "  production:\n"
+        "    server: main-prod\n"
+        "    domains:\n"
+        "      - fitness-monitor.example.ch\n",
+        encoding="utf-8",
+    )
+    specs = kuma_sync.monitors_from_project_yaml(project_yaml)
+    frontend = next(s for s in specs if s["name"] == "fitness-monitor-frontend")
+    kuma_sync._resolve_notification_ids(
+        frontend, {"cockpit-webhook": 4}, [4], monitor_name=frontend["name"]
+    )
+    assert frontend["notification_ids"] == [4]
+    assert "not found" not in capsys.readouterr().err
+
+
+def test_derived_production_monitor_without_defaults_clears_when_resolved_and_untouched_when_not(tmp_path):
+    """(b) No explicit names and no defaults: with notifications resolved the
+    CI-8 "nothing declared" outcome is an empty list; with the notifications
+    list unavailable the key is not set (existing Kuma assignment untouched)."""
+    project_yaml = tmp_path / "project.yaml"
+    project_yaml.write_text(
+        "project_name: fitness-monitor\n"
+        "environments:\n"
+        "  production:\n"
+        "    server: main-prod\n"
+        "    domains:\n"
+        "      - fitness-monitor.example.ch\n",
+        encoding="utf-8",
+    )
+    resolved = next(
+        s for s in kuma_sync.monitors_from_project_yaml(project_yaml)
+        if s["name"] == "fitness-monitor-frontend"
+    )
+    kuma_sync._resolve_notification_ids(resolved, {}, [], notifications_resolved=True)
+    assert resolved["notification_ids"] == []
+
+    unresolved = next(
+        s for s in kuma_sync.monitors_from_project_yaml(project_yaml)
+        if s["name"] == "fitness-monitor-frontend"
+    )
+    kuma_sync._resolve_notification_ids(unresolved, {}, [], notifications_resolved=False)
+    assert "notification_ids" not in unresolved
 
 
 def test_derived_production_monitor_with_alert_email_extra_override_keeps_the_ladder(tmp_path):
@@ -755,7 +805,7 @@ def test_monitoring_defaults_override_still_applies_a_max_retries_floor(tmp_path
     assert kwargs["maxretries"] == 9
 
 
-@pytest.mark.parametrize("declared_name", ["alert-email", ["alert-email", "claude-relay-main-prod"]])
+@pytest.mark.parametrize("declared_name", ["alert-email", ["alert-email", "ops-webhook"]])
 def test_human_ungated_stash_reads_the_declared_name_not_live_resolution(declared_name):
     """Guards the reviewer-relevant edge case: _notifies_human_ungated must
     be computed from the ORIGINAL declared notification_name, before
@@ -966,7 +1016,7 @@ def test_multi_resolves_default_notifications_like_single_path(tmp_path, monkeyp
         assert kwargs["notificationIDList"] == [7]
 
 
-def test_multi_resolves_extra_entry_relay_like_single_path(tmp_path, monkeypatch):
+def test_multi_resolves_extra_entry_explicit_name_like_single_path(tmp_path, monkeypatch):
     """The multi path resolves an explicit notification_name (declared on a
     monitoring.extra entry) exactly like sync_monitors() does — union with
     the declared default, not a replacement of it."""
@@ -985,14 +1035,14 @@ def test_multi_resolves_extra_entry_relay_like_single_path(tmp_path, monkeypatch
         "monitoring:\n"
         "  skip_auto: true\n"
         "  extra:\n"
-        "    - name: app0-relay-monitor\n"
+        "    - name: app0-explicit-monitor\n"
         "      url: http://app0.example.ch/health\n"
-        "      notification_name: claude-relay-main-prod\n",
+        "      notification_name: ops-webhook\n",
         encoding="utf-8",
     )
     api = RecordingApi([
         {"name": "discord-alerts", "id": 7},
-        {"name": "claude-relay-main-prod", "id": 9},
+        {"name": "ops-webhook", "id": 9},
     ])
     monkeypatch.setattr(kuma_sync, "_login", lambda: api)
     monkeypatch.setenv("KUMA_SYNC_BUDGET_SECONDS", "0")
@@ -1079,7 +1129,7 @@ def test_resolve_notification_ids_unresolved_fetch_never_sets_the_key_even_with_
 
 
 def test_resolve_notification_ids_unresolved_fetch_protects_explicit_names_too():
-    spec = {"name": "cockpit-frontend", "notification_name": ["claude-relay-main-prod", "alert-email"]}
+    spec = {"name": "cockpit-frontend", "notification_name": ["ops-webhook", "alert-email"]}
     kuma_sync._resolve_notification_ids(spec, {}, [], notifications_resolved=False)
     assert "notification_ids" not in spec
 
@@ -1125,7 +1175,7 @@ def test_multi_get_notifications_failure_does_not_wipe_existing_default_only_mon
     monkeypatch.setenv("KUMA_SYNC_BUDGET_SECONDS", "0")
 
     # skip_auto + a single explicit `extra` entry, no notification_name — the
-    # exact "default-only monitor, no explicit relay" shape this risk is about.
+    # exact "default-only monitor, no explicit name" shape this risk is about.
     app_dir = tmp_path / "app0"
     app_dir.mkdir()
     (app_dir / "project.yaml").write_text(
@@ -1214,11 +1264,12 @@ def test_primary_keeps_its_names_and_is_the_only_healthz(tmp_path):
     ]
 
 
-def test_alias_monitors_carry_the_production_relay(tmp_path):
-    """An alias that goes down must page the same per-server relay as the
-    primary, or the extra coverage produces alerts nobody receives."""
+def test_production_auto_monitors_and_aliases_carry_no_notification_name(tmp_path):
+    """Frontend, healthz and alias frontends get their notifications from the
+    declared defaults only; no per-server channel is derived for them."""
     specs = kuma_sync.monitors_from_project_yaml(_write_project_yaml(tmp_path, MULTI_DOMAIN))
-    assert {s["notification_name"] for s in specs} == {"claude-relay-research-prod"}
+    assert specs
+    assert all("notification_name" not in s for s in specs)
 
 
 def test_monitor_names_are_unique(tmp_path):

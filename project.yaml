@@ -10,6 +10,9 @@ tests:
     runner: wsl
     command: python3 -m pytest -q -p no:cacheprovider .github/scripts/test_release_build_action.py .github/scripts/test_static_release.py
     cwd: .
+  kuma-sync:
+    command: python -m pytest -q -p no:cacheprovider scripts/tests/test_kuma_sync.py scripts/tests/test_kuma_monitor_policy.py
+    cwd: .
   prebuilt-target:
     runner: wsl
     command: python3 -m pytest -q -p no:cacheprovider .github/scripts/test_prebuilt_target.py .github/scripts/test_prebuilt_deploy.py .github/scripts/test_prebuilt_target_transport.py .github/scripts/test_prebuilt_target_entry.py .github/scripts/test_prebuilt_target_multi_image.py .github/scripts/test_prebuilt_target_tag_release.py .github/scripts/test_prebuilt_static_target.py .github/scripts/test_prebuilt_target_recreate.py

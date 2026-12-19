@@ -53,3 +53,11 @@ See webapp-management `work-orders/WM-INF-311.md` Part C.
 Gate #1 approved by the operator 2026-12-19 (Infra Expertenchat local_352c82ad, message "Orchestrator für WM-INF-311 starten"; recorded in webapp-management work-orders/WM-INF-311.md).
 
 ## Completion
+
+- Implemented 2026-12-19 by claude_subscription/sonnet (run-worker, area none); Orchestrator fixed one test expectation (`test_valid_project_derivation_preserves_update_idempotence_and_pruning`: no derived relay and no declared defaults in that fixture, so `[[], [], [], []]`).
+- `scripts/kuma_sync.py`: `prod_server`/`prod_relay` and both uses removed; relay wording in comments and docstrings made neutral; `_resolve_notification_ids` behaviour unchanged (`relay_ids` renamed `explicit_ids`, warning text "skipping explicit assignment").
+- Tests: derivation tests inverted (production auto-monitors and aliases carry no `notification_name`); new tests for declared defaults (`cockpit-webhook` attaches, no warning) and defaults missing (`[]` when resolved, key untouched when the notification list could not be fetched); generic `notification_name` and INF-60 tests use a neutral channel name. New scope `kuma-sync` in `project.yaml`.
+- T1: `tests.py --scope kuma-sync --full test-runner`: 155 green, 0 red.
+- Outcome note: a production monitor with no explicit names and no declared default now resolves to `notification_ids == []` (CI-8 "nothing declared") where the unresolvable relay name used to leave the existing Kuma assignment untouched. With `cockpit-webhook` declared as default (monitoring/notifications.yml) this does not occur.
+- Review: lenses requirements, engineering, tests on agy/gemini-4-hydrogen-medium, one round, no findings.
+- pre-existing red: none in the scope. Part B: accurate.

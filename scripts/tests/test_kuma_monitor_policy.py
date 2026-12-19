@@ -24,7 +24,7 @@ class RecordingApi:
         self.events.append("get_notifications")
         return [
             {"name": "alert-email", "id": 11},
-            {"name": "claude-relay-test", "id": 22},
+            {"name": "ops-webhook", "id": 22},
         ]
 
     def add_monitor(self, **kwargs):
@@ -85,7 +85,7 @@ def test_single_sync_preserves_literal_urls_headers_notifications_and_retry_defa
             "name": "ipv6-relay",
             "type": "http",
             "url": "http://[fd00::12]:8080/health?region=tz",
-            "notification_name": "claude-relay-test",
+            "notification_name": "ops-webhook",
         },
         {
             "name": "ping-port",
@@ -523,7 +523,8 @@ def test_valid_project_derivation_preserves_update_idempotence_and_pruning(tmp_p
         ("derived-staging-frontend", "https://stage.internal"),
         ("derived-staging-healthz", "https://stage.internal/api/healthz"),
     ]
-    assert [row["notificationIDList"] for row in expected] == [[22], [22], [], []]
+    # no derived notification_name and no notifications.yml defaults here: nothing is declared
+    assert [row["notificationIDList"] for row in expected] == [[], [], [], []]
     existing = [dict(row, id=index + 1) for index, row in enumerate(expected)]
     existing[1]["url"] = "https://old.internal/"
     existing.append({"name": "stale", "id": 99})

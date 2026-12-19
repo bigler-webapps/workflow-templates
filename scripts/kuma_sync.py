@@ -41,7 +41,7 @@ Monitors (e.g. monitoring/monitor.yml):
     downstream to filter it (today: `alert-email` only -- see
     `_HUMAN_UNGATED_NOTIFICATION_NAMES`), else 0. NOT "has any
     notification_name" -- a machine channel like the auto-attached
-    `claude-relay-<server>` or `cockpit-webhook` does not count, and
+    machine channel such as `cockpit-webhook` does not count, and
     conflating the two silently exempted every production monitor once
     (INF-60). A channel-less (or machine-channel-only) monitor's first
     failed check reports straight to the cockpit webhook, and cockpit's own
@@ -558,15 +558,14 @@ def _build_monitor_kwargs(spec):
     silently drop to zero retries).
 
     INF-60 correction: "has a channel" is NOT the right predicate --
-    `prod_relay` (below) auto-attaches `claude-relay-<server>` to essentially
-    every production monitor, and that channel is a machine relay, not a
-    person's inbox. Checking mere `notification_name` presence made INF-59's
-    fix a no-op for production (observed: a real outage still ran the full
-    ladder). The predicate is now membership in
+    a production monitor used to carry an auto-attached machine channel,
+    not a person's inbox. Checking mere `notification_name` presence made
+    INF-59's fix a no-op for production (observed: a real outage still ran
+    the full ladder). The predicate is now membership in
     `_HUMAN_UNGATED_NOTIFICATION_NAMES` specifically.
 
     - A monitor that does NOT notify a human ungated (no channel at all, or
-      only a machine channel like `claude-relay-*`/`cockpit-webhook`)
+      only a machine channel like `cockpit-webhook`)
       reports its first failed check straight to cockpit's webhook; Kuma's
       own retry ladder no longer buys anything -- cockpit's own
       duration-based notification gate (OBS-36) absorbs flapping/reboot-blip
@@ -621,7 +620,7 @@ def _build_monitor_kwargs(spec):
 # INF-60: named and explicit on purpose -- "has any notification_name" is
 # NOT the same question as "notifies a person with nothing downstream to
 # filter it", and conflating the two silently exempted every production
-# monitor's `claude-relay-<server>` auto-attachment (a machine relay, not a
+# monitor's auto-attached machine channel (not a
 # human's inbox) from the retry-ladder default this set drives
 # (_build_monitor_kwargs). Extending this set is a DELIBERATE decision about
 # a specific channel, not something a new channel gets automatically by
@@ -669,7 +668,7 @@ def _resolve_notification_ids(spec, notifications_by_name, default_ids, monitor_
 
     `notification_name` accepts either a single string (unchanged behaviour)
     or a list of strings (CI-6 item 1) — e.g. `alert-email` alongside an
-    already-declared `claude-relay-<server>` on the same monitor, which the
+    already-declared machine channel on the same monitor, which the
     single-string field could not express. Every entry resolves
     independently; one unresolvable name warns and is skipped, the rest
     still apply.
@@ -701,23 +700,23 @@ def _resolve_notification_ids(spec, notifications_by_name, default_ids, monitor_
     `had_explicit_names`.
     """
     had_explicit_names = "notification_name" in spec
-    relay_ids = []
+    explicit_ids = []
     if had_explicit_names:
         raw = spec.pop("notification_name")
         names = raw if isinstance(raw, list) else [raw]
         for notif_name in names:
             notif_id = notifications_by_name.get(notif_name)
             if notif_id is not None:
-                relay_ids.append(notif_id)
+                explicit_ids.append(notif_id)
             else:
                 print(
                     f"⚠️  notification '{notif_name}' not found in Kuma "
-                    f"(monitor: {monitor_name}) — skipping relay assignment",
+                    f"(monitor: {monitor_name}) — skipping explicit assignment",
                     file=sys.stderr,
                 )
-    combined = sorted(set(default_ids) | set(relay_ids))
+    combined = sorted(set(default_ids) | set(explicit_ids))
     protect_unresolvable = (
-        not notifications_resolved or (had_explicit_names and not relay_ids and not default_ids)
+        not notifications_resolved or (had_explicit_names and not explicit_ids and not default_ids)
     )
     if not protect_unresolvable:
         spec["notification_ids"] = combined
@@ -840,13 +839,8 @@ def monitors_from_project_yaml(project_yaml_path):
                 "add at least one domain."
             )
         primary, *aliases = prod_domains
-        # Derive the relay notification name from the production server so
-        # kuma_sync can assign the correct per-server relay to each monitor.
-        # Convention: claude-relay-{server} (e.g. claude-relay-main-prod).
-        prod_server = prod.get("server")
-        prod_relay = {"notification_name": f"claude-relay-{prod_server}"} if prod_server else {}
-        specs.append({**base, **prod_relay, "name": f"{name_prefix}-frontend", "url": f"https://{primary}"})
-        specs.append({**base, **prod_relay, "name": f"{name_prefix}-healthz",  "url": f"https://{primary}{healthz_path}"})
+        specs.append({**base, "name": f"{name_prefix}-frontend", "url": f"https://{primary}"})
+        specs.append({**base, "name": f"{name_prefix}-healthz",  "url": f"https://{primary}{healthz_path}"})
 
         # INF-48: every FURTHER production domain gets a frontend monitor too.
         # This used to read domains[0] and stop, so an app declaring six domains
@@ -884,7 +878,6 @@ def monitors_from_project_yaml(project_yaml_path):
             seen_slugs[slug] = alias
             specs.append({
                 **base,
-                **prod_relay,
                 "name": f"{name_prefix}-frontend-{slug}",
                 "url": f"https://{alias}",
             })
@@ -980,7 +973,7 @@ def sync_monitors(api, config_path=None, project_yaml_path=None, prune=False,
     existing = {m["name"]: m for m in session.call("get_monitors", "get_monitors")}
     declared_names = set()
 
-    # Build name→id map for notifications once so per-monitor relay assignment
+    # Build name→id map for notifications once so per-monitor explicit assignment
     # can resolve names without a separate API call per monitor.
     notifications_by_name = {
         n["name"]: n["id"]
@@ -1049,7 +1042,7 @@ def sync_monitors_multi(project_yaml_paths, prune=False, notifications_config_pa
     budget_hit = None
 
     try:
-        # Build name→id map for notifications once so per-monitor relay/default
+        # Build name→id map for notifications once so per-monitor explicit/default
         # assignment can resolve names without a separate API call per monitor.
         # CI-5: this path never resolved notification_name at all before — the
         # asymmetry with sync_monitors() that left every CI-created monitor
@@ -1057,7 +1050,7 @@ def sync_monitors_multi(project_yaml_paths, prune=False, notifications_config_pa
         #
         # A BudgetExceeded here must propagate (same fast-abort contract as
         # every other Kuma call in this run). Any other failure must NOT be
-        # fatal to the whole run — it degrades to "no default/relay
+        # fatal to the whole run — it degrades to "no default/explicit
         # resolution this pass" and lets each app's own get_monitors() call
         # (below) surface and report the same underlying outage through the
         # existing per-app failure path, rather than a raw traceback here.
@@ -1072,7 +1065,7 @@ def sync_monitors_multi(project_yaml_paths, prune=False, notifications_config_pa
         except Exception as exc:  # noqa: BLE001
             print(f"❌ Failed to fetch notifications: {exc}", file=sys.stderr)
             print(
-                "⚠️  Continuing without default/relay notification resolution "
+                "⚠️  Continuing without default/explicit notification resolution "
                 "for this run.",
                 file=sys.stderr,
             )
