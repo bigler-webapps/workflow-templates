@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-73",
+  "criteria": [
+    {
+      "id": "WFT-CI-73-T1",
+      "type": "T",
+      "scope": "kuma-sync"
+    }
+  ]
+}
