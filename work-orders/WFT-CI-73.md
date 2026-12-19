@@ -50,4 +50,6 @@ See webapp-management `work-orders/WM-INF-311.md` Part C.
 
 ## Gate record
 
+Gate #1 approved by the operator 2026-12-19 (Infra Expertenchat local_352c82ad, message "Orchestrator für WM-INF-311 starten"; recorded in webapp-management work-orders/WM-INF-311.md).
+
 ## Completion
