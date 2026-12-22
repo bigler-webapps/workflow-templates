@@ -16,6 +16,11 @@ tag, not `@main`. The current stable tag is v2.22.0.
 
 - The GitHub runner role can give each CI slot its own system account, rootless Docker daemon and signing-key file. A dedicated release slot uses separate routing labels and an issuer caller (WFT-CI-71, WM-SEC-58).
 
+### Changed
+
+- `app-ci.yml` audits what the app image installs (WFT-CI-74): the `security` job now builds the app image (final stage, no container run, no tag), reads the Python distributions installed in its exported filesystem and checks their exact versions with `pip-audit==2.10.1`, one `site-packages` directory at a time. Distributions installed from a VCS checkout or a local directory, those with a non-standard version and those pip-audit skips are named as not audited; their installed dependencies are audited. The step stays the last one of the job and runs after a failed check too.
+- **A caller can turn red:** an audit that cannot run, including a failed image build or a package named in `backend/requirements.txt` that the image does not contain, now fails the `security` job even with `pip-audit-blocking: false`. Findings still only warn by default, and the warning names the packages and advisories. With `pip-audit-blocking: true`, packages that come with the base image (`pip`, system packages) count as well.
+
 ## [2.22.0] - 2026-12-10
 
 ### Added

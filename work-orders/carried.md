@@ -12,3 +12,15 @@ Accepted review findings that a WO deliberately did not fix (`orchestrate-codex`
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/tasks/slot-prereq.yml | The AppArmor profile lets any local user run /usr/bin/rootlesskit with a user namespace (documented; /etc/apparmor.d/local override is root-controlled). | nit |
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/tasks/ci.yml | The archive prune runs only while isolation is on; after a rollback the archived job checkouts are not pruned until isolation is re-enabled. | nit |
 | 2026-12-15 | WFT-CI-71 | ansible/roles/github_runner/files/gh-runner-docker.service | LimitNPROC=infinity gives no per-slot fork limit; one slot can exhaust process slots for the others. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | In the security job's audit step the pip-audit dependency tree (not hash-pinned) runs after the image build in the same step; on Linux it can read HRAM_ENGINE_READ_TOKEN from the step process environment. Splitting build and audit into two steps closes it. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | No test asserts that no `docker run`, `create` or `tag` goes through `subprocess.run`. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | A tar error after valid members (and with it the drain of the docker pipe) is not exercised. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | The fail-closed paths for an unreadable `direct_url.json` have no test. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | The secret test never emits docker output and leaves the stream and install failure paths out. | defect |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | `printable()` for directory names has no test. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_security_gates.py | The env assertions of the audit step are substring matches, not a parsed `env:` mapping. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/scripts/test_app_ci_pip_audit_step.py | No negative case shows that a requirement with extras that is missing from the image fails. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | `tarfile` keeps every member of the streamed image, so memory grows with the image's file count. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | The audit build has no `--pull`; a cached base image or install layer on a self-hosted runner decides the audited versions. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | The requirement cross-check does not follow `-r` includes. | nit |
+| 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | Without `backend/requirements.txt`, a mistyped `dockerfile` input ends with a notice and exit 0. | nit |

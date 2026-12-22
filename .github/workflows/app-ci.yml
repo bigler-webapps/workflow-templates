@@ -64,9 +64,11 @@ on:
         default: true
       pip-audit-blocking:
         description: >
-          WFT-CI-23: default false keeps today's report-only pip-audit
-          (findings become a `::warning`, job stays green). true drops that
-          and lets a real finding fail the `security` job.
+          Decides about findings only. false (default): advisories for the
+          packages installed in the app image (the `security` job builds it)
+          become a `::warning` naming them and the job stays green. true: they
+          fail the `security` job. An audit that cannot run, including a failed
+          image build, fails the job in both modes (WFT-CI-74).
         type: boolean
         default: false
       run-bandit:
@@ -547,26 +549,6 @@ jobs:
         with:
           python-version: ${{ inputs.security-python-version }}
 
-      - name: pip-audit (report-only)
-        # WFT-CI-23: pip-audit-blocking false (default) keeps continue-on-error
-        # true, exactly as before this WO -- that still covers not just the
-        # audit's own findings (swallowed internally via `||`, producing the
-        # same ::warning:: annotation as before) but also a hard step failure
-        # unrelated to the script's exit code, e.g. `pip install pip-audit`
-        # itself failing (reviewer R1 / sec_reviewer S1). true drops
-        # continue-on-error so either kind of failure fails the job for real.
-        shell: bash
-        run: |
-          if [ -f backend/requirements.txt ]; then
-            python -m pip install pip-audit
-            if [ "${{ inputs.pip-audit-blocking }}" = "true" ]; then
-              pip-audit -r backend/requirements.txt
-            else
-              pip-audit -r backend/requirements.txt || echo "::warning::pip-audit findings (non-blocking v1)"
-            fi
-          fi
-        continue-on-error: ${{ !inputs.pip-audit-blocking }}
-
       - name: Set up Node for the pnpm audit
         if: ${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.frontend-path)) != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
@@ -599,6 +581,243 @@ jobs:
         run: |
           python -m pip install ruff==0.15.20
           ruff check "${{ inputs.ruff-path }}"
+
+      - name: pip-audit (image dependencies)
+        # WFT-CI-74: builds the app image and audits the Python distributions
+        # installed in it. No container runs and no image is tagged. An audit
+        # that cannot run fails in both modes, so there is no continue-on-error;
+        # pip-audit-blocking only decides about findings. Last step of the job,
+        # so a failing audit skips none of the other checks, and it runs even
+        # when one of them failed. Runs outside Actions too: cwd = app repo
+        # root, configuration from env.
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PIP_AUDIT_BLOCKING: ${{ inputs.pip-audit-blocking }}
+          PIP_AUDIT_DOCKERFILE: ${{ inputs.dockerfile }}
+          PIP_AUDIT_BUILD_CONTEXT: ${{ inputs.build-context }}
+          HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
+          VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}
+        run: |
+          python -I - <<'PY'
+          import email.parser
+          import json
+          import os
+          import posixpath
+          import re
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          from pathlib import Path
+
+          PIP_AUDIT = "pip-audit==2.10.1"
+          METADATA_DIRECTORIES = (".dist-info", ".egg-info")
+          SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]*")
+          # The version pattern of PEP 440; pip-audit rejects a requirements file that pins anything else.
+          PEP440 = re.compile(r"""v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*
+              (?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?
+              (?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?
+              (?:[-_.]?dev[-_.]?[0-9]*)?
+              (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?""", re.IGNORECASE | re.VERBOSE)
+          # The leading project name of a requirement line; a URL or path does not match.
+          REQUIREMENT = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?=\s*(?:[\[<>=!~@(]|\\?$)|\s+--)")
+          ARCHIVES = (".whl", ".zip", ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz")
+
+
+          class AuditError(Exception):
+              """The audit cannot cover what the image installs."""
+
+
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+
+          def printable(text):
+              """For paths taken from the image: no control characters in the log."""
+              return "".join(character if character.isprintable() else "?" for character in text)
+
+
+          def required_names(requirements):
+              """The canonical names of the requirements that every image has to install."""
+              names = set()
+              for line in requirements.read_text(encoding="utf-8-sig").splitlines():
+                  line = re.sub(r"(^|\s)#.*", "", line).strip()
+                  match = REQUIREMENT.match(line)
+                  if match and ";" not in line and not match[1].lower().endswith(ARCHIVES):
+                      names.add(canonical(match[1]))
+              return names
+
+
+          def read_image(stream):
+              """Read the installed distributions from a filesystem tar.
+
+              Returns {site-packages directory: {(name, version)}} for the releases that can be pinned,
+              and the names of the others: VCS or local-directory installs and non-PEP-440 versions.
+              """
+              headers, entries, direct_urls = {}, set(), {}
+              with tarfile.open(fileobj=stream, mode="r|") as archive:
+                  for member in archive:
+                      path = posixpath.normpath(member.name).lstrip("/")
+                      parts = path.split("/")
+                      # Only direct children count: vendored metadata is not an installed package.
+                      for index in range(1, len(parts)):
+                          if (parts[index - 1] in ("site-packages", "dist-packages")
+                                  and parts[index].endswith(METADATA_DIRECTORIES)):
+                              entries.add("/".join(parts[:index + 1]))
+                              break
+                      child = len(parts) > 1 and parts[-2].endswith(METADATA_DIRECTORIES)
+                      if child and parts[-1] == "direct_url.json":
+                          if member.isreg():
+                              direct_urls[path] = archive.extractfile(member).read()
+                          else:  # None, for anything but a hard link to a file read before, is unreadable
+                              direct_urls[path] = (direct_urls.get(posixpath.normpath(member.linkname).lstrip("/"))
+                                                   if member.islnk() else None)
+                      inside = child and parts[-1] in ("METADATA", "PKG-INFO")
+                      if inside or parts[-1].endswith(".egg-info") and not member.isdir():
+                          if member.isreg():
+                              message = email.parser.BytesHeaderParser().parsebytes(archive.extractfile(member).read())
+                              headers[path] = (str(message["Name"] or ""), str(message["Version"] or ""))
+                          elif member.islnk():  # the content came earlier, under the target's name
+                              headers[path] = headers.get(posixpath.normpath(member.linkname).lstrip("/"))
+              environments, unpinned = {}, set()
+              for entry in sorted(entries):
+                  found = (headers.get(path) for path in (entry + "/METADATA", entry + "/PKG-INFO", entry))
+                  name, version = next(filter(None, found), ("", ""))
+                  if not (SAFE.fullmatch(name) and version):
+                      raise AuditError("unreadable distribution metadata: " + printable(entry))
+                  published, url_file = True, entry + "/direct_url.json"
+                  if url_file in direct_urls:
+                      # PEP 610: a wheel, sdist or URL (archive_info) is still audited by name and version.
+                      try:
+                          published = not {"vcs_info", "dir_info"} & json.loads(direct_urls[url_file]).keys()
+                      except (TypeError, ValueError, AttributeError):
+                          raise AuditError("unreadable direct_url.json: " + printable(entry))
+                  pins = environments.setdefault(posixpath.dirname(entry), set())
+                  if published and PEP440.fullmatch(version):
+                      pins.add((canonical(name), version))
+                  else:
+                      unpinned.add(canonical(name))
+              return environments, unpinned
+
+
+          def build_and_read(command, environment):
+              """Build the image and read its exported filesystem from the build's stdout."""
+              with subprocess.Popen(command, stdout=subprocess.PIPE, env=environment) as build:
+                  result, problem = None, None
+                  try:
+                      result = read_image(build.stdout)
+                  except (tarfile.TarError, AuditError) as error:
+                      problem = error
+                  while build.stdout.read(1 << 20):  # drain, so the build can finish writing
+                      pass
+                  code = build.wait()
+              if code != 0:
+                  raise AuditError("docker build failed with exit %s" % code)
+              if problem:
+                  raise AuditError("could not read the image filesystem: %s" % problem)
+              return result
+
+
+          def audit(pins, listing, python):
+              """Run pip-audit on exact pins; return its findings and the names it skipped."""
+              report = listing.with_suffix(".json")
+              listing.write_text("".join("%s==%s\n" % pin for pin in pins), encoding="utf-8")
+              code = subprocess.run([python, "-I", "-m", "pip_audit", "--requirement", str(listing), "--no-deps",
+                                     "--disable-pip", "--format", "json", "--output", str(report)]).returncode
+              try:
+                  dependencies = json.loads(report.read_text(encoding="utf-8"))["dependencies"]
+                  reported = {canonical(d["name"]) for d in dependencies}
+                  skipped = {canonical(d["name"]) for d in dependencies if "skip_reason" in d}
+                  findings = {(canonical(d["name"]), d["version"], v["id"], tuple(v.get("aliases") or ()),
+                               tuple(v.get("fix_versions") or ()))
+                              for d in dependencies for v in d.get("vulns", [])}
+              except (OSError, ValueError, KeyError, TypeError) as error:
+                  raise AuditError("pip-audit produced no usable report (exit %s): %s" % (code, type(error).__name__))
+              if code not in (0, 1) or code == 1 and not findings:
+                  raise AuditError("pip-audit failed with exit %s" % code)
+              missing = {name for name, _ in pins} - reported
+              if missing:
+                  raise AuditError("pip-audit did not check: " + ", ".join(sorted(missing)))
+              return findings, skipped
+
+
+          def annotation(level, text):
+              escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::%s title=pip-audit::%s" % (level, escaped))
+
+
+          def main():
+              # Removed here, so that only the docker process ever receives them.
+              token = os.environ.pop("HRAM_ENGINE_READ_TOKEN", "")
+              licence = os.environ.pop("VITE_APP_MUI_LICENSE_KEY", "")
+              blocking = os.environ.get("PIP_AUDIT_BLOCKING", "").strip().lower() == "true"
+              dockerfile = Path(os.environ.get("PIP_AUDIT_DOCKERFILE") or "backend/Dockerfile")
+              context = os.environ.get("PIP_AUDIT_BUILD_CONTEXT") or "."
+              requirements = Path("backend/requirements.txt")
+              required = requirements.is_file()
+              if not required and not dockerfile.is_file():
+                  annotation("notice", "no Dockerfile and no backend/requirements.txt, nothing to audit")
+                  return 0
+              findings, unaudited, failure, total = set(), set(), None, 0
+              try:
+                  if not dockerfile.is_file():
+                      raise AuditError("the Dockerfile does not exist: " + dockerfile.as_posix())
+                  command = ["docker", "build", "--build-arg", "VITE_APP_MUI_LICENSE_KEY",
+                             "--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN",
+                             "--output", "type=tar,dest=-", "-f", str(dockerfile), context]
+                  environments, unaudited = build_and_read(command, dict(
+                      os.environ, DOCKER_BUILDKIT="1", HRAM_ENGINE_READ_TOKEN=token,
+                      VITE_APP_MUI_LICENSE_KEY=licence))
+                  if required:
+                      if not environments:
+                          raise AuditError("found no Python packages in the image")
+                      # A base image's own packages must not stand in for the app's dependencies.
+                      found = unaudited.union(name for pins in environments.values() for name, _ in pins)
+                      missing = required_names(requirements) - found
+                      if missing:
+                          raise AuditError("requirements missing from the image: " + ", ".join(sorted(missing)))
+                  with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP") or None) as temporary:
+                      tools = Path(temporary, "tools")
+                      python = str(tools / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+                      for command in ([sys.executable, "-I", "-m", "venv", str(tools)],
+                                      [python, "-I", "-m", "pip", "install", "--quiet", PIP_AUDIT]):
+                          if subprocess.run(command).returncode != 0:
+                              raise AuditError("could not install " + PIP_AUDIT)
+                      for number, (directory, pins) in enumerate(sorted(environments.items())):
+                          print("pip-audit: %s: %d packages" % (printable(directory), len(pins)), flush=True)
+                          total += len(pins)
+                          while pins:
+                              # A directory can hold two versions of a package; one run accepts only one.
+                              current = sorted(dict(sorted(pins)).items())
+                              listing = Path(temporary, "pins-%d-%d.txt" % (number, len(pins)))
+                              found, skipped = audit(current, listing, python)
+                              findings |= found
+                              unaudited |= skipped
+                              pins = pins - set(current)
+              except (AuditError, OSError, UnicodeError) as error:
+                  failure = str(error)
+              print("pip-audit: %d packages in total" % total)
+              if unaudited:
+                  annotation("notice", "not audited (not a published release, or skipped by pip-audit): "
+                             + ", ".join(sorted(unaudited)))
+              if findings:
+                  details = [
+                      "%s %s: %s%s%s" % (name, version, identifier,
+                                         " (%s)" % ", ".join(aliases) if aliases else "",
+                                         " fixed in %s" % ", ".join(fixes) if fixes else "")
+                      for name, version, identifier, aliases, fixes in sorted(findings)
+                  ]
+                  print("\n".join(details))
+                  annotation("error" if blocking else "warning",
+                             "%d advisories:\n%s" % (len(details), "\n".join(details)))
+              if failure:
+                  annotation("error", "the audit did not run completely: " + failure)
+              return 1 if failure or (findings and blocking) else 0
+
+
+          sys.exit(main())
+          PY
 
   frontend:
     if: ${{ inputs.run-frontend }}

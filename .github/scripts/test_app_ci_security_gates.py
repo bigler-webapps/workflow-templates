@@ -35,90 +35,73 @@ CI_WORKFLOW = (ROOT / ".github/workflows/app-ci.yml").read_text(encoding="utf-8"
 # captures exactly its body and nothing from a neighbouring job.
 SECURITY_JOB = CI_WORKFLOW.split("\n  security:\n", 1)[1].split("\n  frontend:\n", 1)[0]
 
-# The exact report-only pip-audit invocation that ran before this WO -- any
-# drift here means the "unchanged caller" default no longer matches history.
-PRE_WO_PIP_AUDIT_LINE = (
-    'pip-audit -r backend/requirements.txt || echo "::warning::pip-audit findings (non-blocking v1)"'
-)
+AUDIT_STEP_NAME = "- name: pip-audit (image dependencies)"
+
+
+def audit_step(job_text):
+    return job_text.split(AUDIT_STEP_NAME, 1)[1].split("\n      - name:", 1)[0]
 
 
 class WftCi23StructuralTests(unittest.TestCase):
-    def test_pip_audit_non_blocking_branch_is_byte_identical_to_pre_wo_script(self):
-        """pip-audit-blocking defaults false; that branch must be the exact
-        script that ran before this WO, not a rewrite that happens to behave
-        the same today."""
-        self.assertIn(PRE_WO_PIP_AUDIT_LINE, SECURITY_JOB)
-
-    def test_pip_audit_blocking_branch_does_not_swallow_the_exit_code(self):
-        """The true branch must let pip-audit's own exit code reach the step
-        -- no `||` fallback inside the script, and `continue-on-error` must be
-        gated off for this case (reviewer R1 / sec_reviewer S1: it must NOT
-        stay unconditionally true, or a real finding still shows green)."""
-        step = re.search(
-            r"^      - name: pip-audit \(report-only\)\n(?P<body>(?:^ {8}.*\n|\n)+?)(?=^      - name:)",
-            SECURITY_JOB,
-            re.MULTILINE,
-        )
-        self.assertIsNotNone(step)
-        assert step is not None
-        body = step.group("body")
-        continue_on_error = re.search(r"^        continue-on-error:\s*(?P<value>\S.*)$", body, re.MULTILINE)
-        self.assertIsNotNone(continue_on_error, "pip-audit step must still carry a continue-on-error directive")
-        assert continue_on_error is not None
+    def assert_audit_step_cannot_be_ignored(self, job_text):
+        """An audit that did not run must fail the job in both modes (WFT-CI-74):
+        no `continue-on-error` on step or job, the job keeps only its opt-out
+        gate, and the step's one condition makes it run after a failed step."""
         self.assertEqual(
-            continue_on_error.group("value"),
-            "${{ !inputs.pip-audit-blocking }}",
-            "must be gated on pip-audit-blocking, not left unconditionally true "
-            "(R1/S1: an unconditional true would mask a real blocking finding too)",
+            re.findall(r"(?m)^    (?:continue-on-error|if):.*$", job_text),
+            ["    if: ${{ inputs.run-security }}"],
         )
-        blocking_branch = re.search(
-            r'pip-audit-blocking\s*}}"\s*=\s*"true"\s*\]; then\n(?P<line>.*)\n\s*else\n',
-            body,
-        )
-        self.assertIsNotNone(blocking_branch)
-        assert blocking_branch is not None
-        self.assertNotIn("||", blocking_branch.group("line"))
-        self.assertIn("pip-audit -r backend/requirements.txt", blocking_branch.group("line"))
+        step = audit_step(job_text)
+        self.assertNotRegex(step, r"(?m)^        continue-on-error:")
+        self.assertEqual(re.findall(r"(?m)^        if:.*$", step), ["        if: ${{ !cancelled() }}"])
 
-    def test_assertion_fails_if_blocking_branch_reintroduces_the_swallow(self):
-        """Mutation check: reinstate the `||` on the live blocking branch and
-        confirm the check above would have caught it."""
+    def assert_audit_is_the_last_step(self, job_text):
+        steps = re.findall(r"(?m)^      (- .*)$", job_text)
+        self.assertEqual(steps[-1], AUDIT_STEP_NAME)
+
+    def test_pip_audit_step_cannot_be_ignored(self):
+        self.assert_audit_step_cannot_be_ignored(SECURITY_JOB)
+
+    def test_assertion_fails_if_the_job_or_the_step_condition_can_ignore_the_audit(self):
+        job_gate = "    if: ${{ inputs.run-security }}"
+        for old, new in (
+            (job_gate, job_gate + "\n    continue-on-error: true"),
+            (job_gate, "    if: ${{ inputs.run-security && github.event_name == 'push' }}"),
+            ("if: ${{ !cancelled() }}", "if: ${{ success() }}"),
+        ):
+            with self.subTest(new=new):
+                mutated = SECURITY_JOB.replace(old, new, 1)
+                self.assertNotEqual(mutated, SECURITY_JOB, "fixture setup: replacement did not match live text")
+                with self.assertRaises(AssertionError):
+                    self.assert_audit_step_cannot_be_ignored(mutated)
+
+    def test_pip_audit_is_the_last_step_of_the_job(self):
+        self.assert_audit_is_the_last_step(SECURITY_JOB)
+        with self.assertRaises(AssertionError):
+            self.assert_audit_is_the_last_step(SECURITY_JOB + "\n      - name: Later step\n        run: true")
+
+    def test_assertion_fails_if_continue_on_error_comes_back(self):
         mutated = SECURITY_JOB.replace(
-            "              pip-audit -r backend/requirements.txt\n            else",
-            '              pip-audit -r backend/requirements.txt || echo "::warning::pip-audit findings (non-blocking v1)"\n            else',
-            1,
+            AUDIT_STEP_NAME, AUDIT_STEP_NAME + "\n        continue-on-error: true", 1
         )
         self.assertNotEqual(mutated, SECURITY_JOB, "fixture setup: replacement did not match live text")
-        blocking_branch = re.search(
-            r'pip-audit-blocking\s*}}"\s*=\s*"true"\s*\]; then\n(?P<line>.*)\n\s*else\n',
-            mutated,
-        )
-        self.assertIsNotNone(blocking_branch)
-        assert blocking_branch is not None
-        self.assertIn("||", blocking_branch.group("line"))
+        with self.assertRaises(AssertionError):
+            self.assert_audit_step_cannot_be_ignored(mutated)
 
-    def test_assertion_fails_if_continue_on_error_is_left_unconditional(self):
-        """Mutation check (R1/S1): revert continue-on-error to the pre-fix
-        unconditional `true` and confirm the check above would reject it."""
-        mutated = SECURITY_JOB.replace(
-            "        continue-on-error: ${{ !inputs.pip-audit-blocking }}",
-            "        continue-on-error: true",
-            1,
-        )
-        self.assertNotEqual(mutated, SECURITY_JOB, "fixture setup: replacement did not match live text")
-        step = re.search(
-            r"^      - name: pip-audit \(report-only\)\n(?P<body>(?:^ {8}.*\n|\n)+?)(?=^      - name:)",
-            mutated,
-            re.MULTILINE,
-        )
-        self.assertIsNotNone(step)
-        assert step is not None
-        continue_on_error = re.search(
-            r"^        continue-on-error:\s*(?P<value>\S.*)$", step.group("body"), re.MULTILINE
-        )
-        self.assertIsNotNone(continue_on_error)
-        assert continue_on_error is not None
-        self.assertNotEqual(continue_on_error.group("value"), "${{ !inputs.pip-audit-blocking }}")
+    def test_pip_audit_step_is_configured_from_the_environment_only(self):
+        """The script also runs outside Actions, and an expression inside a
+        run block this long would exceed the expression length limit."""
+        step = audit_step(SECURITY_JOB)
+        environment, script = step.split("        run: |\n", 1)
+        for line in (
+            "PIP_AUDIT_BLOCKING: ${{ inputs.pip-audit-blocking }}",
+            "PIP_AUDIT_DOCKERFILE: ${{ inputs.dockerfile }}",
+            "PIP_AUDIT_BUILD_CONTEXT: ${{ inputs.build-context }}",
+            "HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}",
+            "VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}",
+        ):
+            self.assertIn(line, environment)
+        self.assertNotIn("${{", script)
 
     def test_string_input_defaults_match_spec(self):
         """Reviewer R3: a silent default drift on the string inputs wouldn't
@@ -178,10 +161,10 @@ class WftCi23StructuralTests(unittest.TestCase):
         """
         setup_name = "- name: Set up Python for the security tooling"
         setup = SECURITY_JOB.index(setup_name)
-        audit = SECURITY_JOB.index("- name: pip-audit (report-only)")
+        audit = SECURITY_JOB.index(AUDIT_STEP_NAME)
         self.assertLess(setup, audit, "setup-python must precede pip-audit")
 
-        block = SECURITY_JOB[setup:audit]
+        block = SECURITY_JOB[setup:audit].split("\n      - name:", 1)[0]
         self.assertIn("uses: actions/setup-python@", block)
         gates = [ln for ln in block.splitlines() if ln.strip().startswith("if:")]
         self.assertEqual(gates, [], "setup-python must carry no `if:` gate")
@@ -198,12 +181,12 @@ class WftCi23StructuralTests(unittest.TestCase):
             "use `python -m pip install`, never a bare `pip` -- it is not on "
             "PATH on the self-hosted runners",
         )
-        self.assertIn("python -m pip install pip-audit", SECURITY_JOB)
+        self.assertIn('"-m", "pip", "install"', audit_step(SECURITY_JOB))
 
     def test_assertion_fails_if_a_bare_pip_is_reintroduced(self):
         """Mutation test: prove the guard above actually fires."""
         mutated = SECURITY_JOB.replace(
-            "python -m pip install pip-audit", "pip install pip-audit", 1
+            '[python, "-I", "-m", "pip", "install",', '["pip", "install",', 1
         )
         self.assertNotEqual(
             mutated, SECURITY_JOB, "fixture setup: replacement did not match live text"
@@ -218,6 +201,8 @@ class WftCi23StructuralTests(unittest.TestCase):
             ln.strip()
             for ln in job_text.splitlines()
             if ln.strip().startswith("pip install")
+            # The same as an argument list: "pip" as the program, not as a `-m` module.
+            or re.search(r'(?<!"-m", )"pip", "install"', ln)
         ]
 
     def test_bandit_and_ruff_versions_are_pinned(self):
