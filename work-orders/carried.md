@@ -24,3 +24,6 @@ Accepted review findings that a WO deliberately did not fix (`orchestrate-codex`
 | 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | The audit build has no `--pull`; a cached base image or install layer on a self-hosted runner decides the audited versions. | nit |
 | 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | The requirement cross-check does not follow `-r` includes. | nit |
 | 2026-12-22 | WFT-CI-74 | .github/workflows/app-ci.yml | Without `backend/requirements.txt`, a mistyped `dockerfile` input ends with a notice and exit 0. | nit |
+| 2026-12-22 | WFT-CI-76 | .github/scripts/release_build.py | If a process holds the push pipe open after the push exits, the reader thread outlives `_run` and can refill the cleared tail buffer (memory only, never reported). | nit |
+| 2026-12-22 | WFT-CI-76 | .github/scripts/test_release_build_action.py | The file is past the size guideline; `PushFailureClassTests` can move to its own module once the `release-actions` scope and the acceptance select name it. | nit |
+| 2026-12-22 | WFT-CI-76 | .github/scripts/test_release_build_action.py | No case pins that a last error line longer than the 8 KiB tail keeps the exit code, and the two held-pipe tests depend on the reader consuming within 1 s. | nit |

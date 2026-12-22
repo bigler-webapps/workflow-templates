@@ -20,6 +20,7 @@ tag, not `@main`. The current stable tag is v2.22.0.
 
 - `app-ci.yml` audits what the app image installs (WFT-CI-74): the `security` job now builds the app image (final stage, no container run, no tag), reads the Python distributions installed in its exported filesystem and checks their exact versions with `pip-audit==2.10.1`, one `site-packages` directory at a time. Distributions installed from a VCS checkout or a local directory, those with a non-standard version and those pip-audit skips are named as not audited; their installed dependencies are audited. The step stays the last one of the job and runs after a failed check too.
 - **A caller can turn red:** an audit that cannot run, including a failed image build or a package named in `backend/requirements.txt` that the image does not contain, now fails the `security` job even with `pip-audit-blocking: false`. Findings still only warn by default, and the warning names the packages and advisories. With `pip-audit-blocking: true`, packages that come with the base image (`pip`, system packages) count as well.
+- A failed image push in the release build names its kind of failure (WFT-CI-76): the `stage=docker_push` failure line ends with `detail=registry_refused`, `network_or_timeout`, `registry_server_error` or `rate_limited`, for the main and for additional images. Unknown wording keeps `detail=exit_<code>`, and the 10-minute limit keeps `detail=timeout`. The push output is read only in memory, as a bounded tail, and is never logged or stored.
 
 ## [2.22.0] - 2026-12-10
 

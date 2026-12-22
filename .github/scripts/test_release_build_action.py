@@ -607,7 +607,8 @@ class StageDiagnosticsTests(unittest.TestCase):
             self.assertNotIn(FAKE_TOKEN, str(caught.exception))
         for stage in ("build_control", "docker_login", "docker_build", "docker_push", "docker_inspect", "manifest"):
             self.assertEqual(release_build.ReleaseBuildError("x", stage=stage).stage, stage)
-        for detail in ("exit_0", "exit_255", "timeout", "spawn_failed", "output_overflow", "reader_failed"):
+        for detail in ("exit_0", "exit_255", "timeout", "spawn_failed", "output_overflow", "reader_failed",
+                       "registry_refused", "network_or_timeout", "registry_server_error", "rate_limited"):
             self.assertEqual(release_build.ReleaseBuildError("x", detail=detail).detail, detail)
 
     def test_main_prints_only_whitelisted_suffixes_and_never_child_output(self):
@@ -725,6 +726,217 @@ class StageDiagnosticsTests(unittest.TestCase):
                 release_build._run(["docker", "login"], env=environment, capture=False, input_bytes=b"x")
         self.assertEqual((str(caught.exception), caught.exception.detail), ("command_failed", None))
         self.assertNotIn(FAKE_TOKEN, "".join(traceback.format_exception(caught.exception)))
+
+
+PUSH_MARKER = "ghp_SyntheticPushOutputMarker0123456789"
+PUSH_PROGRESS = (f"The push refers to repository [ghcr.io/o/timeout-backend]\n{PUSH_MARKER}\n"
+                 "5f70bf18a086: Preparing\n5f70bf18a086: Pushing [=====>    ]  503MB/1.2GB\n")
+
+
+def run_with_child(program, argv, *, wrap_stdout=None, **kwargs):
+    """Run the real `_run` with a local Python child in place of the Docker CLI."""
+    real_popen = subprocess.Popen
+
+    def popen(_, **options):
+        process = real_popen([sys.executable, "-c", program], **options)
+        if wrap_stdout:
+            process.stdout = wrap_stdout(process.stdout)
+        return process
+
+    with mock.patch.object(release_build.subprocess, "Popen", side_effect=popen):
+        return release_build._run(argv, **kwargs)
+
+
+class PushFailureClassTests(unittest.TestCase):
+    """A failed push is classed by its error line; the push output itself never leaves `_run`."""
+
+    def run_child(self, program, *, argv=("docker", "push", IMAGE_NS + ":tag"), timeout=30, **kwargs):
+        return run_with_child(program, list(argv), env=dict(os.environ), timeout=timeout, capture=False, **kwargs)
+
+    def failed_detail(self, output, *, stream="stderr", **kwargs):
+        # Not assertRaises: it drops the traceback, whose frames are checked here.
+        try:
+            self.run_child(f"import sys; sys.{stream}.write({output!r}); sys.exit(1)", **kwargs)
+        except release_build.ReleaseBuildError as error:
+            self.assertEqual(str(error), "command_failed")
+            self.assertNotIn(PUSH_MARKER, "".join(traceback.format_exception(error)))
+            frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__) if frame.f_code.co_name == "_run"]
+            self.assertEqual(len(frames), 1)
+            self.assertEqual(frames[0].f_locals["tail"], b"")
+            self.assertNotIn(PUSH_MARKER, repr(frames[0].f_locals))
+            return error.detail
+        self.fail("the push did not fail")
+
+    def test_each_class_is_recognised_from_docker_and_ghcr_error_lines(self):
+        url = "https://ghcr.io/v2/o/x-backend"
+        cases = {
+            "registry_refused": (
+                "denied: permission_denied: write_package",
+                "denied: installation not allowed to Create organization package",
+                "unauthorized: unauthenticated: User cannot be authenticated with the token provided.",
+                "denied: requested access to the resource is denied",
+                "error from registry: denied",
+                "no basic auth credentials",
+                f"unexpected status from HEAD request to {url}/blobs/sha256:ab: 403 Forbidden",
+                "failed to authorize: failed to fetch oauth token: unexpected status: 401 Unauthorized",
+            ),
+            "network_or_timeout": (
+                f'Get "{url}/": net/http: TLS handshake timeout',
+                f'Get "{url}/": dial tcp 140.82.121.34:443: i/o timeout',
+                f'Get "{url}/": dial tcp: lookup ghcr.io on 127.0.0.53:53: no such host',
+                "write tcp 10.1.0.4:40002->140.82.112.33:443: write: broken pipe",
+                "read tcp 10.1.0.4:53066->140.82.112.33:443: read: connection reset by peer",
+                f'Get "{url}/": context deadline exceeded (Client.Timeout exceeded while awaiting headers)',
+                f'Patch "{url}/blobs/upload/1?_state={PUSH_MARKER}": EOF',
+            ),
+            "registry_server_error": (
+                "received unexpected HTTP status: 500 Internal Server Error",
+                "received unexpected HTTP status: 502 Bad Gateway",
+                f"unexpected status from PUT request to {url}/manifests/v1: 503 Service Unavailable",
+                "received unexpected HTTP status: 504 Gateway Time-out",
+            ),
+            "rate_limited": (
+                "toomanyrequests: retry-after: 1ms, allowed: 44000/minute",
+                "received unexpected HTTP status: 429 Too Many Requests",
+                # Matches the 5xx class too: the rate limit takes precedence.
+                "toomanyrequests: 503 Service Unavailable",
+            ),
+        }
+        for detail, lines in cases.items():
+            for line in lines:
+                with self.subTest(line=line):
+                    self.assertEqual(self.failed_detail(PUSH_PROGRESS + line + "\n"), detail)
+        self.assertEqual(self.failed_detail("denied: permission_denied\n", stream="stdout"), "registry_refused")
+
+    def test_unknown_wording_names_and_progress_lines_keep_the_exit_code(self):
+        for line in (
+            "",
+            "unknown blob",
+            "write /var/lib/docker/tmp/layer: no space left on device",
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+            "permission denied while trying to connect to the Docker daemon socket: dial unix "
+            "/var/run/docker.sock: connect: permission denied",
+            'error during connect: Post "http://%2Fvar%2Frun%2Fdocker.sock/v1.45/images/x/push": EOF',
+            "5f70bf18a086: Retrying in 5 seconds",
+            "5f70bf18a086: Pushing [==>  ]  503MB/1.2GB",
+            "5f70bf18a086: Mounted from o/unauthorized-denied-503-backend",
+            "tag does not exist: ghcr.io/o/toomanyrequests:v1",
+            "The push refers to repository [ghcr.io/o/timeout-backend]",
+            # Only the last line is the error: an earlier matching line must not select a class.
+            "denied: permission_denied: write_package\nunknown blob",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.failed_detail(f"{PUSH_MARKER}\n{line}\n"), "exit_1")
+        # Only a push is read; every other command keeps its output discarded.
+        self.assertEqual(self.failed_detail("denied: x\n", argv=("docker", "build", ".")), "exit_1")
+
+    def test_large_output_is_drained_and_only_a_bounded_tail_is_classed(self):
+        def program(exit_code):
+            return ("import sys\n"
+                    "for _ in range(2000): sys.stdout.write('5f70bf18a086: Waiting\\n' * 40)\n"
+                    "sys.stdout.flush()\n"
+                    "sys.stderr.write('denied: permission_denied: write_package\\n')\n"
+                    f"sys.exit({exit_code})")
+
+        with mock.patch.object(release_build, "_push_detail", wraps=release_build._push_detail) as classify:
+            self.assertEqual(self.run_child(program(0)), b"")
+            classify.assert_not_called()
+            with self.assertRaises(release_build.ReleaseBuildError) as caught:
+                self.run_child(program(1))
+        self.assertEqual(caught.exception.detail, "registry_refused")
+        self.assertEqual(len(classify.call_args.args[0]), release_build.MAX_PUSH_TAIL_BYTES)
+
+    def test_consecutive_failed_reads_keep_draining_and_fall_back_to_the_exit_code(self):
+        class FlakyStream:
+            def __init__(self, stream):
+                self.stream, self.failures_left = stream, 5
+
+            def read1(self, count):
+                if self.failures_left:
+                    self.failures_left -= 1
+                    raise OSError(PUSH_MARKER)
+                return self.stream.read1(count)
+
+            def close(self):
+                self.stream.close()
+
+        program = ("import sys\n"
+                   "sys.stderr.write('denied: x\\n' * 100000)\n"
+                   "sys.exit({})")
+        self.assertEqual(self.run_child(program.format(0), wrap_stdout=FlakyStream), b"")
+        with self.assertRaises(release_build.ReleaseBuildError) as caught:
+            self.run_child(program.format(1), wrap_stdout=FlakyStream)
+        self.assertEqual(caught.exception.detail, "exit_1")
+
+    def test_a_pipe_held_open_after_exit_does_not_fail_a_successful_push(self):
+        program = ("import subprocess, sys\n"
+                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'], "
+                   f"stdout=sys.stdout, stderr=sys.stderr, cwd={tempfile.gettempdir()!r})\n")
+        self.assertEqual(self.run_child(program), b"")
+
+    def test_a_pipe_held_open_after_exit_still_classes_a_failed_push(self):
+        program = ("import subprocess, sys\n"
+                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'], "
+                   f"stdout=sys.stdout, stderr=sys.stderr, cwd={tempfile.gettempdir()!r})\n"
+                   "sys.stderr.write('denied: x\\n')\n"
+                   "sys.exit(1)")
+        with self.assertRaises(release_build.ReleaseBuildError) as caught:
+            self.run_child(program)
+        self.assertEqual(caught.exception.detail, "registry_refused")
+
+    def test_the_time_limit_still_reports_timeout(self):
+        program = "import sys, time; sys.stderr.write('denied: x\\n'); sys.stderr.flush(); time.sleep(10)"
+        with self.assertRaises(release_build.ReleaseBuildError) as caught:
+            self.run_child(program, timeout=1)
+        self.assertEqual(caught.exception.detail, "timeout")
+
+    def release_both_images(self, root, *, failing=None):
+        """Run main() for two images, every push through the real `_run`; return (code, stdout, stderr)."""
+        java_ns = "ghcr.io/bigler-webapps/sample-java-backend"
+        spec = [{"key": "java", "namespace": java_ns, "dockerfile": "java_backend/Dockerfile",
+                 "context": "java_backend"}]
+        namespaces = {"main": IMAGE_NS, "additional": java_ns}
+        stub, original = CommandStub(), release_build.produce
+        child_env = dict(os.environ)  # The Python child needs the real OS environment to start.
+
+        def command(argv, **kwargs):
+            if argv[:2] != ["docker", "push"]:
+                return stub(argv, **kwargs)
+            code = int(argv[2].rsplit(":", 1)[0] == namespaces.get(failing))
+            program = (f"import sys; print({PUSH_MARKER!r}, flush=True); "
+                       f"sys.stderr.write('denied: {PUSH_MARKER}\\n'); sys.exit({code})")
+            return run_with_child(program, argv, **dict(kwargs, env=child_env))
+
+        def produce(env, *, output_dir):
+            return original(env, output_dir=output_dir, run=command)
+
+        for name in ("backend", "java_backend"):
+            (root / name).mkdir()
+            (root / name / "Dockerfile").write_text("FROM scratch\nCOPY . /app\n", encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        old_cwd = Path.cwd()
+        os.chdir(root)
+        try:
+            with mock.patch.dict(os.environ, context(RELEASE_ADDITIONAL_IMAGES=json.dumps(spec)), clear=True), \
+                    mock.patch.object(sys, "argv", ["release-build", "--output-dir", str(root / "out")]), \
+                    mock.patch.object(release_build, "produce", side_effect=produce), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = release_build.main()
+        finally:
+            os.chdir(old_cwd)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_both_image_kinds_report_the_class_and_the_output_reaches_no_log_or_file(self):
+        failure = "release-build failed: release_production_failed stage=docker_push detail=registry_refused\n"
+        for failing, expected in (("main", (1, "", failure)), ("additional", (1, "", failure)),
+                                  (None, (0, "", ""))):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.assertEqual(self.release_both_images(root, failing=failing), expected)
+                self.assertEqual((root / "out" / "release.json").exists(), failing is None)
+                for path in root.rglob("*"):
+                    if path.is_file():
+                        self.assertNotIn(PUSH_MARKER.encode(), path.read_bytes())
 
 
 if __name__ == "__main__":

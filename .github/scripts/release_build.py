@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import release_manifest
 from release_manifest import ReleaseIdentity, produce_image_manifest, release_image_tag
@@ -26,11 +27,32 @@ _PATH = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z")
 
 
 # The only diagnostics a failed run may add to its fixed code: which stage failed and a
-# non-secret outcome class of a failed child command. Child output is never used.
+# non-secret outcome class of a failed child command. Child output is never reported.
 _STAGES = frozenset({"build_control", "docker_login", "docker_build", "docker_push",
                      "docker_inspect", "manifest"})
-_DETAILS = frozenset({"timeout", "spawn_failed", "output_overflow", "reader_failed"})
+_DETAILS = frozenset({"timeout", "spawn_failed", "output_overflow", "reader_failed",
+                      "registry_refused", "network_or_timeout", "registry_server_error", "rate_limited"})
 _EXIT_DETAIL = re.compile(r"exit_(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\Z")
+
+# A failed push is classed by the wording of its last output line. Every phrase holds a space, so no
+# repository or image name, layer id or size can select a class; unknown wording keeps the exit code.
+MAX_PUSH_TAIL_BYTES = 8 * 1024
+_PUSH_CLASSES = (
+    ("rate_limited", re.compile(rb"(?:^|: )toomanyrequests: |\b429 Too Many Requests\b")),
+    ("registry_refused", re.compile(
+        rb"(?:^|: )(?:denied|unauthorized): |^error from registry: (?:denied|unauthorized)$"
+        rb"|\b401 Unauthorized\b|\b403 Forbidden\b|\binsufficient_scope: |\bno basic auth credentials\b")),
+    ("registry_server_error", re.compile(
+        rb"\bunexpected HTTP status: 5[0-9][0-9]\b|\b500 Internal Server Error\b|\b502 Bad Gateway\b"
+        rb"|\b503 Service Unavailable\b|\b504 Gateway Time-?out\b")),
+    ("network_or_timeout", re.compile(
+        rb"\bnet/http: (?:TLS handshake timeout|request canceled while waiting for connection)"
+        rb"|\bdial tcp: lookup "
+        rb"|\b(?:dial|read|write) (?:tcp|udp) .*(?:i/o timeout|connection refused|connection reset by peer"
+        rb"|connection timed out|network is unreachable|no route to host|broken pipe)"
+        rb"|\bClient\.Timeout exceeded |\bcontext deadline exceeded\b"
+        rb'|"https://[^"]*": (?:unexpected )?EOF$')),
+)
 
 
 class ReleaseBuildError(RuntimeError):
@@ -48,6 +70,16 @@ class ReleaseBuildError(RuntimeError):
 def _exit_detail(returncode) -> str | None:
     if isinstance(returncode, int) and not isinstance(returncode, bool) and 0 <= returncode <= 255:
         return f"exit_{returncode}"
+    return None
+
+
+def _push_detail(tail: bytes) -> str | None:
+    """Map the error line of a failed push to a fixed class; the text itself goes nowhere."""
+    lines = tail.strip().splitlines()
+    if lines:
+        for detail, pattern in _PUSH_CLASSES:
+            if pattern.search(lines[-1].strip()):
+                return detail
     return None
 
 
@@ -87,11 +119,14 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
         raise ReleaseBuildError("command_mode_invalid")
     process = None
     reader = None
+    # The push output is read only to class a failure: in memory, as a bounded tail, never returned.
+    push = not capture and argv[:2] == ["docker", "push"]
+    tail = bytearray()
     try:
         process = subprocess.Popen(argv, env=env,
             stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL)
+            stdout=subprocess.PIPE if capture or push else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if push else subprocess.DEVNULL)
         collected: list[bytes] = []
         read_failed = threading.Event()
         overflow = threading.Event()
@@ -107,18 +142,39 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
                     read_failed.set()
             reader = threading.Thread(target=read_bounded, daemon=True)
             reader.start()
+        elif push:
+            def drain_to_tail():
+                # Read to the end whatever the size, so the child never blocks on a full pipe.
+                # A failed read is retried after a short pause for as long as the child runs; only
+                # a failure after the child has exited ends the draining.
+                while True:
+                    try:
+                        chunk = process.stdout.read1(65536)
+                        if not chunk:
+                            return
+                        tail.extend(chunk)
+                        del tail[:-MAX_PUSH_TAIL_BYTES]
+                    except Exception:
+                        read_failed.set()
+                        if process.poll() is not None:
+                            return
+                        time.sleep(0.05)
+            reader = threading.Thread(target=drain_to_tail, daemon=True)
+            reader.start()
         if input_bytes is not None:
             process.communicate(input=input_bytes, timeout=timeout)
         else:
             process.wait(timeout=timeout)
         if reader:
             reader.join(timeout=1)
-            if reader.is_alive() or read_failed.is_set():
+            # A push is judged by its exit code alone: its reader never fails it.
+            if capture and (reader.is_alive() or read_failed.is_set()):
                 raise ReleaseBuildError("command_failed", detail="reader_failed")
         if overflow.is_set():
             raise ReleaseBuildError("registry_metadata_too_large", detail="output_overflow")
         if process.returncode:
-            raise ReleaseBuildError("command_failed", detail=_exit_detail(process.returncode))
+            detail = _push_detail(bytes(tail)) if push and not read_failed.is_set() else None
+            raise ReleaseBuildError("command_failed", detail=detail or _exit_detail(process.returncode))
         return collected[0] if collected else b""
     except subprocess.TimeoutExpired:
         raise ReleaseBuildError("command_failed", detail="timeout") from None
@@ -136,6 +192,8 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
                 process.stdout.close()
             if process.stdin is not None:
                 process.stdin.close()
+        # A traceback keeps this frame alive; leave no push output in it.
+        tail.clear()
 
 
 def _command_environment(env):

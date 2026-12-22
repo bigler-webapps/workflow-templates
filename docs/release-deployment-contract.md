@@ -198,7 +198,7 @@ The dedicated CI-side static producer is documented in [Static release producer]
 
 ## Release producer failure diagnostics
 
-A failed `release_production_failed` names the stage that failed and, for a failed child command, a fixed outcome class: `release-build failed: release_production_failed stage=<stage> detail=<detail>`. `<stage>` is one of `build_control`, `docker_login`, `docker_build`, `docker_push`, `docker_inspect`, `manifest`; `<detail>` is `exit_<0-255>`, `timeout`, `spawn_failed`, `output_overflow` or `reader_failed` and is omitted when there is none. Both come from closed vocabularies, never from child output: no stdout, stderr, argument, path, image name, token or exception text is ever printed. Every other code keeps its exact line.
+A failed `release_production_failed` names the stage that failed and, for a failed child command, a fixed outcome class: `release-build failed: release_production_failed stage=<stage> detail=<detail>`. `<stage>` is one of `build_control`, `docker_login`, `docker_build`, `docker_push`, `docker_inspect`, `manifest`; `<detail>` is `exit_<0-255>`, `timeout`, `spawn_failed`, `output_overflow` or `reader_failed` and is omitted when there is none. A failed `docker push` names `registry_refused` (authentication or permission), `network_or_timeout`, `registry_server_error` (5xx) or `rate_limited` in place of its exit code when the last line of its output carries that wording; unknown wording keeps `exit_<n>`. Stage and detail come from closed vocabularies: the push output is read only in memory, as a bounded tail, to choose the class, and no stdout, stderr, argument, path, image name, token or exception text is ever printed or stored. Every other code keeps its exact line.
 
 ## Bounded connection diagnostics
 
