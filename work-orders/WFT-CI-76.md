@@ -77,4 +77,6 @@ Register row via `wo.py`; WM-INF-206 in webapp-management is set `done` with a p
 
 ## Gate record
 
+Gate #1 approved by the operator 2026-12-22 (Infra Expertenchat local_352c82ad, answer "Freigeben, starten" to the question whether B3b is approved and two Orchestrator sessions start). The approval covers the release v2.23.0 (changelog, tag and tag push) once tests and review are green. Operator decision 2026-12-22 (same chat): the pin change of the apps goes into the weekly round of the same day.
+
 ## Completion
