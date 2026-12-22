@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-74",
+  "criteria": [
+    {
+      "id": "WFT-CI-74-T1",
+      "type": "T",
+      "scope": "app-ci-e2e",
+      "select": [
+        ".github/scripts/test_app_ci_security_gates.py"
+      ]
+    }
+  ]
+}

@@ -42,6 +42,11 @@ written would turn them red for the wrong reason, and would never have caught a 
 - Order: after `webapp-management/INF-61` (exact pins) and `webapp-management/WM-INF-78` (the remaining
   advisories in Photogallery, cockpit, Cinevia), so the clean-estate measurement can come out clean.
 
+## Amendment 2026-12-22 — split (operator decision)
+
+The repair of the audit (the amendment of 2026-10-05) moved to WFT-CI-74 and lands first, report-only. This order
+keeps only the change of the default to blocking. The operator decides it on the per-app results of WFT-CI-74.
+
 ## Scope
 
 - `.github/workflows/app-ci.yml` (the default and the description), its structural tests.
