@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-76",
+  "criteria": [
+    {
+      "id": "WFT-CI-76-T1",
+      "type": "T",
+      "scope": "release-actions",
+      "select": [
+        ".github/scripts/test_release_build_action.py"
+      ]
+    }
+  ]
+}
