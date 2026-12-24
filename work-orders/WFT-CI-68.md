@@ -124,4 +124,6 @@ Extended by the Infra Expertenchat on 2026-12-24: absorbs WFT-CI-67 (a test file
 ## Gate record
 Gate #1 approved by the operator 2026-12-11 (click in session local_1e5f212a-77db-4423-a507-983adf826bc4, "Beide freigeben"); handover to a laptop Orchestrator session. That approval covers the removal of the five actions only; the extension of 2026-12-24 needs its own.
 
+Gate #1 for the extended scope approved by the operator 2026-12-24 ("Freigeben, starten", Infra Expertenchat, session local_352c82ad-06db-4503-bbca-a5a9c223d20c).
+
 ## Completion
