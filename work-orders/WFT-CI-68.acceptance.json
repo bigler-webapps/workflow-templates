@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-68",
+  "criteria": [
+    {
+      "id": "WFT-CI-68-T1",
+      "type": "T",
+      "scope": "restic-floor",
+      "select": [
+        ".github/scripts/test_no_restic_secrets_in_actions.py"
+      ]
+    },
+    {
+      "id": "WFT-CI-68-T2",
+      "type": "T",
+      "scope": "release-actions",
+      "select": [
+        ".github/scripts/test_release_build_multi_image.py"
+      ]
+    }
+  ]
+}
