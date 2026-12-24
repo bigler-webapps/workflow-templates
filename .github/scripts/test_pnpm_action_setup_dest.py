@@ -20,7 +20,7 @@ CI_WORKFLOW = (ROOT / ".github/workflows/app-ci.yml").read_text(encoding="utf-8"
 FRONTEND_JOB = CI_WORKFLOW.split("\n  frontend:\n", 1)[1]
 
 STEP_PATTERN = re.compile(
-    r"^      - uses: pnpm/action-setup@[0-9a-f]{40}  # v4\.4\.0\n"
+    r"^      - uses: pnpm/action-setup@[0-9a-f]{40}  # v4\.3\.0\n"
     r"        with:\n"
     r"(?P<body>(?:^ {10}\S.*\n)+)",
     re.MULTILINE,
@@ -80,7 +80,7 @@ class CI21StructuralTests(unittest.TestCase):
         job-scoped lookup finds the real (still-unfixed) step, not the decoy."""
         pre_fix_job, _ = _strip_dest_from_real_step(FRONTEND_JOB)
         decoy = (
-            "\n      - uses: pnpm/action-setup@1111111111111111111111111111111111111111  # v4.4.0\n"
+            "\n      - uses: pnpm/action-setup@1111111111111111111111111111111111111111  # v4.3.0\n"
             "        with:\n"
             "          version: ${{ inputs.pnpm-version }}\n"
             "          dest: ${{ runner.temp }}/setup-pnpm\n"

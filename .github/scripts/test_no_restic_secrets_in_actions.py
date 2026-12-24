@@ -1,10 +1,6 @@
-"""No workflow or composite action reads restic or B2 credentials, except two pinned exceptions.
+"""No workflow or composite action reads restic or B2 credentials, and retired ones stay absent.
 
-The restic and B2 consumers run on ops, not in GitHub (WM-INF-234 requirement 5). The exceptions are
-the `backup` and `restic-check-local` composite actions, owned by WM-INF-227 and WM-SEC-42 and
-recorded on 2026-12-08. Each exception pins the exact names its file uses today: a new name in an
-excepted file fails, and so does a pinned name that is gone, so the owner shrinks the entry as the
-action is migrated and deletes it when the action is retired.
+The restic and B2 consumers run on ops, not in GitHub (WM-INF-234 requirement 5).
 
 Run: python -I -B .github/scripts/test_no_restic_secrets_in_actions.py
 """
@@ -19,40 +15,18 @@ GITHUB = ROOT / ".github"
 # A full name, so a prefix filter such as deploy-app's `^(SSH_|B2_|RESTIC_...)` env scrub is not a credential read.
 NAMES = re.compile(r"\b(?:RESTIC_|B2_)\w+", re.IGNORECASE)
 
-# Owner WM-INF-227 / WM-SEC-42, recorded 2026-12-08. Names are compared in lower case.
-EXCEPTIONS = {
-    ".github/actions/backup/action.yml": frozenset({
-        "b2_app_key", "b2_key_id", "b2_snapshot_created", "restic_password", "restic_repository",
-        "restic_repo_b2", "restic_repo_local", "restic_v2",
-    }),
-    ".github/actions/restic-check-local/action.yml": frozenset({
-        "restic_password", "restic_repository", "restic_repo_local", "restic_v2",
-    }),
-}
-
 
 def credential_names(text):
     return frozenset(match.group(0).lower() for match in NAMES.finditer(text))
 
 
 def violations(files):
-    """files: relative posix path -> text. Returns a list of problems against EXCEPTIONS."""
-    problems = []
-    for relative, text in sorted(files.items()):
-        names = credential_names(text)
-        if relative not in EXCEPTIONS:
-            if names:
-                problems.append(f"{relative}: names {sorted(names)} outside the exceptions")
-            continue
-        extra = names - EXCEPTIONS[relative]
-        if extra:
-            problems.append(f"{relative}: new credential names {sorted(extra)}")
-    for relative, pinned in EXCEPTIONS.items():
-        if relative not in files:
-            problems.append(f"{relative}: gone, delete its exception")
-        elif pinned - credential_names(files[relative]):
-            problems.append(f"{relative}: pinned names no longer used {sorted(pinned - credential_names(files[relative]))}, shrink its exception")
-    return problems
+    """files: relative posix path -> text. Returns one problem per file that names a credential."""
+    return [
+        f"{relative}: names {sorted(credential_names(text))}"
+        for relative, text in sorted(files.items())
+        if credential_names(text)
+    ]
 
 
 def tree_files():
@@ -65,15 +39,14 @@ def tree_files():
 
 
 class NoResticSecretsTests(unittest.TestCase):
-    def test_the_tree_has_only_the_pinned_exceptions(self):
+    def test_the_tree_names_no_restic_or_b2_credential(self):
         files = tree_files()
-        # The inventory must cover both folders and every pinned exception.
+        # The inventory must cover both folders.
         self.assertTrue(any(name.startswith(".github/workflows/") for name in files))
         self.assertTrue(any(name.startswith(".github/actions/") for name in files))
-        self.assertLessEqual(set(EXCEPTIONS), set(files))
         self.assertEqual(violations(files), [])
 
-    def test_a_synthetic_action_outside_the_exceptions_fails(self):
+    def test_a_synthetic_action_naming_credentials_fails(self):
         tree = tree_files()
         tree[".github/actions/synthetic/action.yml"] = (
             "runs:\n  using: composite\n  steps:\n    - run: x\n"
@@ -88,22 +61,11 @@ class NoResticSecretsTests(unittest.TestCase):
         tree[".github/workflows/synthetic.yml"] = "jobs:\n  j:\n    env:\n      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}\n"
         self.assertTrue(any("synthetic.yml" in problem for problem in violations(tree)))
 
-    def test_a_new_name_in_an_excepted_action_fails(self):
-        tree = tree_files()
-        key = ".github/actions/restic-check-local/action.yml"
-        tree[key] += "\n# env: B2_NEW_SECRET\n"
-        self.assertTrue(any("b2_new_secret" in problem for problem in violations(tree)))
-
-    def test_a_retired_exception_must_be_deleted(self):
-        tree = tree_files()
-        del tree[".github/actions/backup/action.yml"]
-        self.assertTrue(any("gone" in problem for problem in violations(tree)))
-        tree = tree_files()
-        tree[".github/actions/backup/action.yml"] = "runs:\n  using: composite\n"
-        self.assertTrue(any("no longer used" in problem for problem in violations(tree)))
-
-    def test_the_retired_restic_and_restore_composites_are_absent(self):
-        for action in ("restore", "restore-source-export", "restore-dest-import", "restic-init", "restic-check-b2"):
+    def test_the_retired_composites_and_workflow_are_absent(self):
+        for action in (
+            "restore", "restore-source-export", "restore-dest-import", "restic-init", "restic-check-b2",
+            "janitor", "deploy-traefik", "sync-kuma-notifications", "restic-check-local", "backup",
+        ):
             self.assertFalse((GITHUB / "actions" / action).exists(), action)
         self.assertFalse((GITHUB / "workflows" / "restore-cross-server.yml").exists())
 

@@ -1,11 +1,10 @@
-"""Synthetic custody, receiver, and action-binding tests for S456."""
+"""Synthetic custody and receiver tests for S456."""
 
 from __future__ import annotations
 
 import importlib.util
 import errno
 import selectors
-import shlex
 import time
 import json
 import os
@@ -20,7 +19,6 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("private_origin_keys.py")
-ACTION = SCRIPT.parents[1] / "actions" / "deploy-traefik" / "action.yml"
 SPEC = importlib.util.spec_from_file_location("private_origin_keys_under_test", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 private_origin_keys = importlib.util.module_from_spec(SPEC)
@@ -279,20 +277,6 @@ class PrivateOriginKeyTests(unittest.TestCase):
             private_origin_keys.preflight(str(self.keys), str(self.workspace))
         self.assertEqual(caught.exception.code, "source_names_invalid")
 
-    def test_action_binds_trusted_helper_and_excludes_key_payloads_from_rsync(self) -> None:
-        source = ACTION.read_text(encoding="utf-8")
-        self.assertIn("origin_keys_path:", source)
-        self.assertEqual(source.count("$GITHUB_ACTION_PATH/../../scripts/private_origin_keys.py"), 2)
-        self.assertIn("--exclude '/certs/*.key'", source)
-        self.assertLess(source.index("Validate private origin-key custody"),
-                        source.index("Connect to tailnet"))
-        self.assertLess(source.index("Rsync project to server"),
-                        source.index("Transfer private origin keys"))
-        self.assertLess(source.index("Transfer private origin keys"),
-                        source.index("Start containers"))
-        self.assertIn("--legacy-root \"$GITHUB_WORKSPACE\"", source)
-        self.assertNotIn("secrets_context_json", source[source.index("Transfer private origin keys"):])
-
     def _receiver(self, keys, *, timeout_ms=2000):
         header = private_origin_keys._header(str(self.certs), keys,
                                             timeout_ms=timeout_ms)
@@ -492,24 +476,6 @@ class PrivateOriginKeyTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "deadline_exceeded")
         process.assert_not_called()
 
-    def test_action_helper_resolves_from_actual_composite_action_directory(self):
-        import yaml
-        action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-        selected = [step for step in action["runs"]["steps"]
-                    if step["name"] in ("Validate private origin-key custody",
-                                        "Transfer private origin keys")]
-        self.assertEqual(len(selected), 2)
-        for step in selected:
-            invocation = next(line for line in step["run"].splitlines()
-                              if "private_origin_keys.py" in line)
-            arguments = shlex.split(invocation.rstrip().removesuffix("\\"))
-            self.assertEqual(arguments[:2], ["python3", "-I"])
-            argument = arguments[2]
-            resolved = Path(argument.replace("$GITHUB_ACTION_PATH", str(ACTION.parent)))
-            self.assertEqual(resolved.resolve(), SCRIPT.resolve())
-        self.assertEqual(selected[0]["env"],
-                         {"INPUT_ORIGIN_KEYS_PATH": "$" + "{{ inputs.origin_keys_path }}"})
-
     def _client_exchange(self, *, corruption=None, timeout=3):
         self._key("a.key", b"synthetic-invalid-a")
         self._key("z.test.key", b"synthetic-invalid-z")
@@ -597,33 +563,6 @@ class PrivateOriginKeyTests(unittest.TestCase):
         self.assertNotIn(b'"status":"complete"', result.stdout)
         self.assertEqual(result.stderr, b"")
 
-    def test_action_preflight_isolated_from_caller_pythonpath_shadowing(self):
-        import yaml
-        self._key()
-        shadow = self.root / "python-shadow"
-        shadow.mkdir(mode=0o700)
-        (shadow / "json.py").write_text(
-            'raise RuntimeError("synthetic forbidden project import")\n', encoding="utf-8")
-        action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-        step = next(step for step in action["runs"]["steps"]
-                    if step["name"] == "Validate private origin-key custody")
-        command = shlex.split(step["run"].split("set -euo pipefail", 1)[1]
-                              .replace("\\\n", " "))
-        replacements = {"$GITHUB_ACTION_PATH": str(ACTION.parent),
-                        "$INPUT_ORIGIN_KEYS_PATH": str(self.keys),
-                        "$GITHUB_WORKSPACE": str(self.workspace)}
-        for index, argument in enumerate(command):
-            for old, new in replacements.items():
-                argument = argument.replace(old, new)
-            command[index] = argument
-        command[0] = sys.executable
-        result = subprocess.run(command, cwd=self.workspace,
-                                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                                     "PYTHONPATH": str(shadow)},
-                                capture_output=True, timeout=3, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout + result.stderr, b"")
-
     def test_committed_but_lost_or_mismatched_ack_is_ambiguous_without_retry(self):
         for corruption in ("lost", "nonce"):
             with self.subTest(corruption=corruption):
@@ -658,39 +597,6 @@ class PrivateOriginKeyTests(unittest.TestCase):
                         private_origin_keys.transfer(str(self.keys), host, user, path,
                                                      str(self.workspace))
                 process.assert_not_called()
-
-    def test_real_local_rsync_keeps_existing_private_keys_and_modes(self):
-        import yaml
-        action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-        step = next(step for step in action["runs"]["steps"]
-                    if "Rsync project to server" in step["name"])
-        self.assertIn("--no-perms", step["run"])
-        self.assertNotIn("--delete-excluded", step["run"])
-        target = self.root / "receiver"
-        target.mkdir(mode=0o700)
-        certs = target / "certs"
-        certs.mkdir(mode=0o700)
-        existing = certs / "retained.key"
-        existing.write_bytes(b"synthetic-receiver-key")
-        existing.chmod(0o600)
-        (self.certs / "retained.key").write_bytes(b"synthetic-wrong-source-key")
-        (self.certs / "public.crt").write_bytes(b"synthetic-public-certificate")
-        self.certs.chmod(0o755)
-        options = []
-        for line in step["run"].splitlines():
-            value = line.strip().removesuffix("\\").strip()
-            if value.startswith(("--delete ", "--partial ", "--no-owner ",
-                                 "--chmod=", "--exclude ")):
-                options.extend(shlex.split(value))
-        result = subprocess.run(["/usr/bin/rsync", "-rl", *options,
-                                 str(self.workspace)+"/", str(target)],
-                                capture_output=True, timeout=3, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(existing.read_bytes(), b"synthetic-receiver-key")
-        self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(certs.stat().st_mode), 0o700)
-        self.assertEqual((certs / "public.crt").read_bytes(),
-                         b"synthetic-public-certificate")
 
 
 if __name__ == "__main__":

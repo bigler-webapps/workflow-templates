@@ -32,9 +32,9 @@ class CI9StructuralTests(unittest.TestCase):
         self.assertNotIn("GHCR_TOKEN", PUBLISH_ACTION)
 
     def test_published_images_have_an_oci_source_label(self):
-        """Both the normal build and CI-6 full-image rebuild are linked to the repo."""
+        """The normal build, the CI-6 full-image rebuild and the E2E full image are linked to the repo."""
         source_label = "--label org.opencontainers.image.source=https://github.com/${{ github.repository }}"
-        self.assertEqual(CI_WORKFLOW.count(source_label), 2)
+        self.assertEqual(CI_WORKFLOW.count(source_label), 3)
         self.assertEqual(PUBLISH_ACTION.count(source_label), 1)
 
     def test_deploy_action_keeps_registry_and_build_secrets_out_of_env(self):
@@ -148,7 +148,6 @@ import tempfile
 
 WFT_CI42_ACTIONS = {
     "deploy-app": ROOT / ".github/actions/deploy-app/action.yml",
-    "deploy-traefik": ROOT / ".github/actions/deploy-traefik/action.yml",
 }
 WFT_CI42_BASH = shutil.which("bash")
 WFT_CI42_GENERATE_STUB = r"""#!/usr/bin/env bash
@@ -240,12 +239,8 @@ class WftCi42RuntimeEnvTests(unittest.TestCase):
             "SSH_COMMAND_LOG": str(self.tmp / f"{action_key}-ssh-command.log"),
             "SSH_STDIN_LOG": str(self.tmp / f"{action_key}-ssh-stdin.log"),
         })
-        if action_key == "deploy-app":
-            generate_name = "🔐 Generate .env file"
-            rsync_name = "🚀 Rsync project to server (via plain ssh over Tailnet)"
-        else:
-            generate_name = "🔐 Generate .env"
-            rsync_name = "📂 Rsync project to server"
+        generate_name = "🔐 Generate .env file"
+        rsync_name = "🚀 Rsync project to server (via plain ssh over Tailnet)"
         generate_body, _ = _wft_ci42_step(action_text, generate_name)
         proc = subprocess.run(
             [WFT_CI42_BASH, "-c", generate_body], cwd=workspace, env=env,
@@ -259,10 +254,9 @@ class WftCi42RuntimeEnvTests(unittest.TestCase):
         env_dir = Path(variables["DEPLOY_ENV_DIR"])
         env_file = env_dir / ".env"
         self.assertTrue(env_file.is_file())
-        # The content comes from the (stubbed) generate-env CLI plus the appended tag where the action appends one.
+        # The content comes from the (stubbed) generate-env CLI plus the appended tag.
         self.assertIn("SECRET=value", env_file.read_text(encoding="utf-8"))
-        if action_key == "deploy-app":
-            self.assertIn("IMAGE_TAG=test-tag", env_file.read_text(encoding="utf-8"))
+        self.assertIn("IMAGE_TAG=test-tag", env_file.read_text(encoding="utf-8"))
         # POSIX runners expose file mode bits. Windows chmod/stat emulation
         # reports 0666 for ordinary files regardless of the bash umask.
         if os.name != "nt":
@@ -281,14 +275,8 @@ class WftCi42RuntimeEnvTests(unittest.TestCase):
     def test_deploy_app_generation_exclusion_transfer_and_cleanup(self):
         self._exercise_action("deploy-app")
 
-    def test_deploy_traefik_generation_exclusion_transfer_and_cleanup(self):
-        self._exercise_action("deploy-traefik")
-
     def test_deploy_app_remote_command_is_atomic_unique_and_cleans_up(self):
         self._exercise_remote_command("deploy-app")
-
-    def test_deploy_traefik_remote_command_is_atomic_unique_and_cleans_up(self):
-        self._exercise_remote_command("deploy-traefik")
 
     def _exercise_remote_command(self, action_key):
         """Execute the real remote command string locally (an ssh stub that runs it under bash)
@@ -326,10 +314,9 @@ class WftCi42RuntimeEnvTests(unittest.TestCase):
         self.assertEqual(rsync.returncode, 0, rsync.stdout + rsync.stderr)
         rsync_args = Path(env["RSYNC_LOG"]).read_text(encoding="utf-8").splitlines()
         self.assertTrue("--exclude=/.env" in rsync_args or "/.env" in rsync_args, rsync_args)
-        if action_key == "deploy-app":
-            # --delete must not remove the gate overlay: a deploy refused before guarded_deploy rewrites
-            # it would otherwise leave the recovery migration without its compose file.
-            self.assertIn("--exclude=/.webapp-recovery-compose.json", rsync_args)
+        # --delete must not remove the gate overlay: a deploy refused before guarded_deploy rewrites
+        # it would otherwise leave the recovery migration without its compose file.
+        self.assertIn("--exclude=/.webapp-recovery-compose.json", rsync_args)
 
         transfer_name = "🔐 Transfer runtime .env to server"
         cleanup_name = "🧹 Remove runner runtime .env"
@@ -386,7 +373,7 @@ class WftCi42RuntimeEnvTests(unittest.TestCase):
         self.assertEqual(outside_cleanup.returncode, 0, outside_cleanup.stdout + outside_cleanup.stderr)
         self.assertTrue(outside.exists())
 
-    def test_cleanup_is_the_last_step_and_runs_always_for_both_actions(self):
+    def test_cleanup_is_the_last_step_and_runs_always(self):
         for action_key in WFT_CI42_ACTIONS:
             with self.subTest(action=action_key):
                 text = self._action(action_key)

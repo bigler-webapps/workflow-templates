@@ -12,6 +12,14 @@ tag, not `@main`. The current stable tag is v2.23.0.
 
 ## [Unreleased]
 
+### Removed
+
+- Composite actions `janitor`, `deploy-traefik`, `sync-kuma-notifications`, `restic-check-local` and `backup` (WFT-CI-68). Callers pinned to an earlier tag keep working; a caller moving to the next release must drop these uses first. The helper `private_origin_keys.py` stays. The guard test for `RESTIC_` and `B2_` credential names in workflows and actions no longer has exceptions.
+
+### Changed
+
+- `app-ci.yml` pins `pnpm/action-setup` to the commit of v4.3.0, with a matching version comment (WFT-CI-68). This is the code that already ran.
+
 ## [2.23.0] - 2026-12-22
 
 ### Added
