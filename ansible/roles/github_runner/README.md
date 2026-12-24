@@ -24,7 +24,7 @@ tools. Other deployment clients need a reviewed toolchain change under WFT-CI-45
 Every run records what is actually installed: the versions are printed and written to
 the root-owned `package-manifest.txt` in the operations base directory (evidence, not
 a pin; the write is skipped under `--check`). The separate runner archive is pinned at
-2.338.2 and its SHA256; CI's existing runner pin is unaffected. The role refuses
+2.339.1 and its SHA256; CI's existing runner pin is unaffected. The role refuses
 provisioning an active slot; use the separately approved drain/recovery lifecycle first.
 
 The protected download cache has one fixed `runner.tar.gz` path. A new verified

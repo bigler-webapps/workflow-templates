@@ -297,9 +297,9 @@ def test_real_ansible_valid_profile_renders_isolated_inactive_installation(tmp_p
     def module_arguments(name):
         return [message['arguments'] for message in messages if message['mock_module'] == name]
     assert module_arguments('ansible.builtin.get_url') == [{
-        'url': 'https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz',
+        'url': 'https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-x64-2.339.1.tar.gz',
         'dest': '/opt/gh-operations/cache/runner.tar.gz',
-        'checksum': 'sha256:baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40',
+        'checksum': 'sha256:54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f',
         'mode': '0644',
     }]
     assert module_arguments('ansible.builtin.unarchive') == [{
