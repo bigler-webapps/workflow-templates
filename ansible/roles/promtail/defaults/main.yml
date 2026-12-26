@@ -13,6 +13,11 @@ promtail_loki_url: "http://{{ promtail_loki_host }}:{{ promtail_loki_port }}/lok
 # Set to false only when troubleshooting requires the original log values.
 promtail_redact_secrets: true
 
+# Extra redaction expressions, rendered as one `replace: '<redacted>'` stage each after the
+# four built-in stages (only when promtail_redact_secrets is true). Each entry is an RE2 regex
+# whose capture group(s) are the secret part; look-around and back references are not RE2.
+promtail_redact_extra_expressions: []
+
 # Pipeline stage: drop log lines at DEBUG level to reduce ingest volume.
 # Set to false to ingest DEBUG lines (e.g. temporary deeper investigation).
 promtail_drop_debug: true

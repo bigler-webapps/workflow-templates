@@ -12,6 +12,10 @@ tag, not `@main`. The current stable tag is v2.23.0.
 
 ## [Unreleased]
 
+### Added
+
+- Role variable `promtail_redact_extra_expressions` (default: empty list) for the `promtail` role (WM-SEC-78). Each entry is an RE2 regex whose capture group(s) are the secret part; the config renders one `replace: '<redacted>'` stage per entry after the four built-in stages and before the debug drop, only when `promtail_redact_secrets` is true. A host without its own list renders exactly the four built-in stages. A changed list changes the config checksum label and so recreates the container. New test scope `promtail-role`.
+
 ### Removed
 
 - Composite actions `janitor`, `deploy-traefik`, `sync-kuma-notifications`, `restic-check-local` and `backup` (WFT-CI-68). Callers pinned to an earlier tag keep working; a caller moving to the next release must drop these uses first. The helper `private_origin_keys.py` stays. The guard test for `RESTIC_` and `B2_` credential names in workflows and actions no longer has exceptions.

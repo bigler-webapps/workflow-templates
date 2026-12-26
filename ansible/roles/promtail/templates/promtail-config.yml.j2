@@ -50,6 +50,12 @@ scrape_configs:
       - replace:
           expression: '(?:/webhooks/kuma/)([^/?\s"\\]+)'
           replace: '<redacted>'
+{% for expression in promtail_redact_extra_expressions | default([], true) %}
+      # Host-specific expression from promtail_redact_extra_expressions.
+      - replace:
+          expression: '{{ expression | replace("'", "''") }}'
+          replace: '<redacted>'
+{% endfor %}
 {% endif %}
 {% if promtail_drop_debug %}
       # Drop DEBUG lines to reduce ingest volume. Disable via promtail_drop_debug=false.
