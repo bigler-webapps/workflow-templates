@@ -76,11 +76,11 @@ controls and the provider-created runtime file. The runtime file is only
 `lstat`/metadata checked. It is not opened, parsed, hashed, printed or created.
 
 Reviewed control files use a bounded YAML subset parsed with pre-provisioned
-`PyYAML==6.0.3`; the exact fragment is
+`PyYAML==6.0.5`; the exact fragment is
 `toolchains/compose-parser-requirements.txt`. The target helper refuses a missing
-or different parser and never installs it. The existing controller already had
-this version; its [upstream release](https://github.com/yaml/pyyaml/releases/tag/6.0.3)
-and [PyPI record](https://pypi.org/project/PyYAML/6.0.3/) were checked on2026-10-22.
+or different parser and never installs it. For this version, the
+[upstream release](https://github.com/yaml/pyyaml/releases/tag/6.0.5)
+and [PyPI record](https://pypi.org/project/PyYAML/6.0.5/) were checked on 2026-12-28.
 This is only a parser fragment; the complete pinned deploy toolchain and its
 installation/acceptance remain separate work.
 

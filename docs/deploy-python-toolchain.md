@@ -30,7 +30,7 @@ verification of parent-directory ownership or trusted checkout custody.
   `target-parser`) reports one compact JSON result and exits zero only when the
   check passes. It does not offer repair or install behavior.
 
-The controller profile checks `PyYAML==6.0.3` and
+The controller profile checks `PyYAML==6.0.5` and
 `django-core-micha==3.17.0`, including the exact `generate-env` console-script
 metadata. The target-parser profile checks only PyYAML and does not inspect the
 dcm distribution or entrypoints. Parser-version coherence is checked against

@@ -815,7 +815,7 @@ class PrebuiltTargetTests(TargetFixture):
         requirements = [line for line in path.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
         self.assertEqual(pin["version"], pt.COMPOSE_PARSER_VERSION)
         self.assertEqual(requirements, [f"PyYAML=={pt.COMPOSE_PARSER_VERSION} --hash=sha256:{pin['sha256']}"])
-        self.assertEqual(yaml.__version__,"6.0.3")
+        self.assertEqual(yaml.__version__,"6.0.5")
         pt._validate_compose_control(b'services:\n  web:\n    environment:\n      NOTE: "include: data, not a directive"\n    volumes: ["app-data:/data"]\nvolumes:\n  app-data: {}\n')
         with patch.object(yaml,"__version__","0.0.0"):
             with self.assertRaisesRegex(pt.PrebuiltTargetError,"compose_parser_unavailable"):

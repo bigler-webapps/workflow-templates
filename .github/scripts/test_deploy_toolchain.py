@@ -38,7 +38,7 @@ def raw_contract(value: dict) -> bytes:
 
 
 def fake_distribution(name, versions=None, entries=None):
-    versions = versions if versions is not None else {"PyYAML":"6.0.3", "django-core-micha":"3.17.0"}
+    versions = versions if versions is not None else {"PyYAML":"6.0.5", "django-core-micha":"3.17.0"}
     if name not in versions:
         raise toolchain.importlib.metadata.PackageNotFoundError(name)
     metadata = Message()
@@ -51,7 +51,7 @@ def fake_distribution(name, versions=None, entries=None):
 
 class FakeCollector:
     def __init__(self, versions=None, entrypoints=None):
-        self.versions = versions or {"PyYAML": "6.0.3", "django-core-micha": "3.17.0"}
+        self.versions = versions or {"PyYAML": "6.0.5", "django-core-micha": "3.17.0"}
         self.entrypoint_data = entrypoints or {
             "django-core-micha": (("generate-env", "django_core_micha.scripts.generate_env:main"),)
         }
@@ -165,7 +165,7 @@ class DeployToolchainTests(unittest.TestCase):
                 self.calls.append(("version", name))
                 if name != "PyYAML":
                     raise AssertionError("target-parser inspected dcm metadata")
-                return "6.0.3"
+                return "6.0.5"
 
             def entrypoints(self, _name):
                 raise AssertionError("target-parser inspected entry points")
@@ -196,13 +196,13 @@ class DeployToolchainTests(unittest.TestCase):
             collector=FakeCollector(), runtime=("CPython", "3.13", "Linux", "x86_64"),
         )
         self.assertEqual(wrong_runtime.code, "runtime_unsupported")
-        missing = FakeCollector(versions={"PyYAML": "6.0.3"})
+        missing = FakeCollector(versions={"PyYAML": "6.0.5"})
         result = toolchain.check_runtime(
             self.contract, "controller", toolchain.render_requirements(self.contract, "controller"),
             collector=missing, runtime=self.runtime,
         )
         self.assertEqual(result.code, "distribution_missing")
-        wrong = FakeCollector(versions={"PyYAML": "6.0.3", "django-core-micha": "3.16.9"})
+        wrong = FakeCollector(versions={"PyYAML": "6.0.5", "django-core-micha": "3.16.9"})
         result = toolchain.check_runtime(
             self.contract, "controller", toolchain.render_requirements(self.contract, "controller"),
             collector=wrong, runtime=self.runtime,
@@ -286,7 +286,7 @@ class DeployToolchainTests(unittest.TestCase):
         requirements = toolchain.render_requirements(contract, "controller")
         self.assertIn(b"django-core-micha==3.18.1 --hash=sha256:" + b"1" * 64, requirements)
         result = toolchain.check_runtime(contract, "controller", requirements,
-            collector=FakeCollector(versions={"PyYAML": "6.0.3", "django-core-micha": "3.18.1"}), runtime=self.runtime)
+            collector=FakeCollector(versions={"PyYAML": "6.0.5", "django-core-micha": "3.18.1"}), runtime=self.runtime)
         self.assertTrue(result.ok)
         with self.assertRaises(toolchain.ToolchainError):
             toolchain.check_runtime(contract, "controller", toolchain.render_requirements(self.contract, "controller"),
@@ -296,9 +296,9 @@ class DeployToolchainTests(unittest.TestCase):
         self.assertEqual(toolchain._runtime_values()[0], "CPython")
 
     def test_cli_real_checker_success_refusal_and_safe_invalid_arguments(self):
-        for profile, versions, expected in (("target-parser", {"PyYAML": "6.0.3"}, "ok"),
-                ("controller", {"PyYAML":"6.0.3", "django-core-micha":"3.17.0"}, "ok"),
-                ("controller", {"PyYAML":"6.0.3", "django-core-micha":"3.16.9"}, "distribution_version_mismatch"),
+        for profile, versions, expected in (("target-parser", {"PyYAML": "6.0.5"}, "ok"),
+                ("controller", {"PyYAML":"6.0.5", "django-core-micha":"3.17.0"}, "ok"),
+                ("controller", {"PyYAML":"6.0.5", "django-core-micha":"3.16.9"}, "distribution_version_mismatch"),
                 ("target-parser", {"PyYAML": "6.0.2"}, "distribution_version_mismatch")):
             stdout = io.StringIO()
             with mock.patch.object(toolchain.MetadataCollector, "_distribution", side_effect=lambda n: fake_distribution(n, versions)), \
@@ -359,7 +359,7 @@ class DeployToolchainTests(unittest.TestCase):
 
     def test_real_stdlib_metadata_parser_is_bounded_before_parsing(self):
         dist = toolchain._BoundedDistribution(Path("/not-accessed/package.dist-info"))
-        for filename, content in (("METADATA", b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 6.0.3\n"),
+        for filename, content in (("METADATA", b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 6.0.5\n"),
                 ("entry_points.txt", b"[console_scripts]\ngenerate-env = django_core_micha.scripts.generate_env:main\n")):
             stream = io.BytesIO(content)
             with mock.patch.object(toolchain.os, "open", return_value=42) as opened, \
@@ -367,7 +367,7 @@ class DeployToolchainTests(unittest.TestCase):
                     mock.patch.object(toolchain.os, "fdopen", return_value=stream), mock.patch.object(toolchain.os, "close") as closed:
                 parsed = dist.metadata if filename == "METADATA" else dist.entry_points
                 if filename == "METADATA":
-                    self.assertEqual(parsed["Version"], "6.0.3")
+                    self.assertEqual(parsed["Version"], "6.0.5")
                 else:
                     self.assertEqual([(ep.name,ep.value) for ep in parsed], [("generate-env","django_core_micha.scripts.generate_env:main")])
             self.assertEqual(opened.call_args.args[0].name, filename)
@@ -384,7 +384,7 @@ class DeployToolchainTests(unittest.TestCase):
         closed.assert_called_once_with(42)
 
     def test_selected_wheel_metadata_discovery_refuses_ambiguity_and_non_directories(self):
-        collector = toolchain.MetadataCollector({"PyYAML":"6.0.3"})
+        collector = toolchain.MetadataCollector({"PyYAML":"6.0.5"})
         with mock.patch.object(toolchain.sys, "path", [str(ROOT), str(ROOT / "docs")]), \
                 mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR)):
             with self.assertRaises(toolchain.ToolchainError) as caught:
@@ -399,7 +399,7 @@ class DeployToolchainTests(unittest.TestCase):
         original_stat = Path.stat
         original_open, original_fstat, original_fdopen, original_close = toolchain.os.open, toolchain.os.fstat, toolchain.os.fdopen, toolchain.os.close
         files = {
-            "pyyaml-6.0.3.dist-info/METADATA": b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 6.0.3\n",
+            "pyyaml-6.0.5.dist-info/METADATA": b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 6.0.5\n",
             "django_core_micha-3.17.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: django-core-micha\nVersion: 3.17.0\n",
             "django_core_micha-3.17.0.dist-info/entry_points.txt": b"[console_scripts]\ngenerate-env = django_core_micha.scripts.generate_env:main\n",
         }
@@ -407,7 +407,7 @@ class DeployToolchainTests(unittest.TestCase):
         visited = []
         def selected_stat(path, *args, **kwargs):
             if path.name.endswith(".dist-info"):
-                if path.name not in {"pyyaml-6.0.3.dist-info", "django_core_micha-3.17.0.dist-info"}:
+                if path.name not in {"pyyaml-6.0.5.dist-info", "django_core_micha-3.17.0.dist-info"}:
                     raise FileNotFoundError()
                 return SimpleNamespace(st_mode=stat.S_IFDIR)
             return original_stat(path, *args, **kwargs)
@@ -454,11 +454,11 @@ class DeployToolchainTests(unittest.TestCase):
             self.assertEqual(status, 0 if expected == "ok" else 1)
             self.assertEqual(json.loads(output.getvalue())["code"], expected)
             self.assertEqual(sum(call.args[0] in handles for call in closed.call_args_list), len(visited))
-            self.assertIn("pyyaml-6.0.3.dist-info/METADATA", visited)
+            self.assertIn("pyyaml-6.0.5.dist-info/METADATA", visited)
             if profile == "controller":
                 self.assertIn("django_core_micha-3.17.0.dist-info/entry_points.txt", visited)
             else:
-                self.assertEqual(visited, ["pyyaml-6.0.3.dist-info/METADATA"])
+                self.assertEqual(visited, ["pyyaml-6.0.5.dist-info/METADATA"])
     def test_git_crlf_allowed_but_lone_carriage_return_and_hash_drift_refuse(self):
         original = toolchain.render_requirements(self.contract, "target-parser")
         result = toolchain.check_runtime(self.contract, "target-parser", original.replace(b"\n", b"\r\n"),
@@ -489,13 +489,13 @@ class DeployToolchainTests(unittest.TestCase):
                 self.assertEqual(collector.version_calls, [])
 
     def test_parser_literal_reassignment_is_not_accepted_as_coherent(self):
-        for source, success in ((b'COMPOSE_PARSER_VERSION = "6.0.3"\n', True),
-                (b'COMPOSE_PARSER_VERSION = "6.0.3"\nCOMPOSE_PARSER_VERSION = "6.0.2"\n', False),
-                (b'COMPOSE_PARSER_VERSION = "6.0.3"\nCOMPOSE_PARSER_VERSION += ".1"\n', False),
+        for source, success in ((b'COMPOSE_PARSER_VERSION = "6.0.5"\n', True),
+                (b'COMPOSE_PARSER_VERSION = "6.0.5"\nCOMPOSE_PARSER_VERSION = "6.0.2"\n', False),
+                (b'COMPOSE_PARSER_VERSION = "6.0.5"\nCOMPOSE_PARSER_VERSION += ".1"\n', False),
                 (b'COMPOSE_PARSER_VERSION = compute()\n', False)):
             with mock.patch.object(toolchain,"_read_bounded",return_value=source):
                 if success:
-                    self.assertEqual(toolchain._source_parser_version(), "6.0.3")
+                    self.assertEqual(toolchain._source_parser_version(), "6.0.5")
                 else:
                     with self.assertRaises(toolchain.ToolchainError) as caught:
                         toolchain._source_parser_version()
