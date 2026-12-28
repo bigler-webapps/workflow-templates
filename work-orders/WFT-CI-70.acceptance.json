@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "wo": "WFT-CI-70",
+  "criteria": [
+    {
+      "id": "WFT-CI-70-T1",
+      "type": "T",
+      "scope": "app-ci-e2e",
+      "select": [
+        ".github/scripts/test_app_ci_e2e_job.py",
+        ".github/scripts/test_app_ci_pip_audit_step.py",
+        ".github/scripts/test_app_ci_security_gates.py"
+      ]
+    },
+    {
+      "id": "WFT-CI-70-T2",
+      "type": "T",
+      "scope": "release-actions",
+      "select": [
+        ".github/scripts/test_release_build_action.py",
+        ".github/scripts/test_release_build_multi_image.py"
+      ]
+    },
+    {
+      "id": "WFT-CI-70-T3",
+      "type": "T",
+      "scope": "staging-health"
+    }
+  ]
+}
