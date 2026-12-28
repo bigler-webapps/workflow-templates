@@ -90,4 +90,10 @@ Report back to: local_352c82ad-06db-4503-bbca-a5a9c223d20c
 
 ## Gate record
 
+Gate #1 approved by the operator 2026-12-28 (Infra Expertenchat local_352c82ad, answer "Freigeben, starten")
+
+- Approved with it: the removals named in Part A and one new version tag after the landing.
+- 2026-12-28: CI-14 and WFT-CI-33 are closed instead of built (operator, answer "Beide schliessen").
+- Order of the approved orders: WM-INF-344, then the package WFT-CI-70 / WM-INF-119 / WT-SYNC-3, then WM-INF-343, then WM-GEO-10; one Orchestrator at a time in `webapp-management`.
+
 ## Completion
