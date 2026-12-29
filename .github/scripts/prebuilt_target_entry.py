@@ -62,6 +62,7 @@ class Invocation:
     timeout_seconds: float = MAX_EXECUTION_SECONDS
     enabled: bool = False
     recovery: object | None = None
+    compose_policy: object | None = None
 
 
 def _now(clock: Callable[[], float], *, previous: float | None = None) -> float:
@@ -202,6 +203,12 @@ def _read_frame(stream: BinaryIO, inv: Invocation, previous: float,
 
 
 _SDK_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
+# The SDK raises these before it pulls the app stack or touches a container.
+COMPOSE_REFUSAL_CODES = frozenset({
+    "compose_approval_required", "compose_banned_setting", "compose_release_invalid", "compose_judge_failed",
+    "compose_report_failed",
+})
+COMPOSE_SOURCES = ("release", "approved")
 
 
 def _safe_sdk_code(exc: BaseException) -> str:
@@ -260,6 +267,11 @@ def _success_receipt(inv: Invocation, result: object) -> dict[str, object]:
         receipt = _base_receipt(inv, "succeeded", "verified")
         receipt.update({"health": "healthy", "image": result.image,
                         "services": list(result.services), "migrated": result.migrated})
+        # Only present when a compose policy decided, so other receipts stay as they were.
+        if result.compose_source is not None:
+            if result.compose_source not in COMPOSE_SOURCES:
+                raise EntryError("sdk_result_invalid") from None
+            receipt["compose_source"] = result.compose_source
         return receipt
     if type(result) is not static_target.StaticDeploymentResult:
         raise EntryError("sdk_result_invalid") from None
@@ -338,12 +350,13 @@ def run_target_stream(invocation: Invocation, source: BinaryIO, sink: BinaryIO) 
         last = _check_deadline(inv, last, deadline)
         sdk_started = True
         if inv.mode == "image":
+            optional = {} if inv.compose_policy is None else {"compose_policy": inv.compose_policy}
             result = image_target.execute_image_deployment(
                 manifest, expected_identity=inv.expected_identity,
                 expected_image_namespace=inv.image_namespace,
                 resolve_pushed_image=inv.resolve_pushed_image,
                 target=inv.target, executor=inv.executor, clock=inv.clock, deadline=deadline,
-                recovery=inv.recovery)
+                recovery=inv.recovery, **optional)
         else:
             result = static_target.execute_static_deployment(
                 manifest, expected_identity=inv.expected_identity,
@@ -355,7 +368,8 @@ def run_target_stream(invocation: Invocation, source: BinaryIO, sink: BinaryIO) 
         effect = "unknown" if sdk_started else "none"
         receipt = _error_receipt(inv, exc.code, effect)
     except image_target.PrebuiltTargetError as exc:
-        receipt = _error_receipt(inv, _safe_sdk_code(exc), "unknown")
+        code = _safe_sdk_code(exc)
+        receipt = _error_receipt(inv, code, "none" if code in COMPOSE_REFUSAL_CODES else "unknown")
     except static_target.StaticTargetError as exc:
         recovery_required = type(getattr(exc, "retained_asset_directory", None)) is str
         receipt = _error_receipt(inv, _safe_sdk_code(exc), "unknown",

@@ -14,6 +14,8 @@ tag, not `@main`. The current stable tag is v2.23.0.
 
 ### Added
 
+- The primary image of a release carries the compose file of its environment, read from the verified commit, as the labels `io.bigler.webapps.compose`, `.sha256`, `.environment` and `.source`; without a file none is set (WM-INF-291).
+- The prebuilt target SDK can admit that file under an opt-in `compose_policy` (enforce, shadow or recorded hash), with fixed bans on the rendered configuration and a version proof for new foreign image digests (new module `prebuilt_release_compose.py`, to be shipped with the SDK). A file can be required, a stopped release reports a compose code, and the receipt names the file that ran (`compose_source`). Without a policy the behaviour is unchanged.
 - Role variable `promtail_redact_extra_expressions` (default: empty list) for the `promtail` role (WM-SEC-78). Each entry is an RE2 regex whose capture group(s) are the secret part; the config renders one `replace: '<redacted>'` stage per entry after the four built-in stages and before the debug drop, only when `promtail_redact_secrets` is true. A host without its own list renders exactly the four built-in stages. A changed list changes the config checksum label and so recreates the container. New test scope `promtail-role`.
 
 ### Removed
@@ -22,6 +24,7 @@ tag, not `@main`. The current stable tag is v2.23.0.
 
 ### Changed
 
+- The prebuilt target transport checks the service list of an image receipt for shape only when the receipt names the release file (`compose_source: release`), and then requires the target's migrate and one-shot services; every other receipt must list the target's services. It keeps a compose refusal code instead of `target_refused` (WM-INF-291).
 - `app-ci.yml` pins `pnpm/action-setup` to the commit of v4.3.0, with a matching version comment (WFT-CI-68). This is the code that already ran.
 
 ## [2.23.0] - 2026-12-22

@@ -19,10 +19,12 @@ import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import prebuilt_release_compose as release_compose
 import prebuilt_static_target as st
 import prebuilt_target as pt
 import prebuilt_target_entry as entry
 import release_manifest as rm
+from test_prebuilt_release_compose import ReleaseExecutor
 
 image_fixtures = importlib.import_module("test_prebuilt_target")
 static_fixtures = importlib.import_module("test_prebuilt_static_target")
@@ -412,6 +414,25 @@ class ImageTargetEntryTests(unittest.TestCase):
                     RuntimeError("compose_ps_invalid"), ValueError("deployment_failed")):
             with self.subTest(exc=repr(exc)[:40]):
                 self.assertEqual(entry._safe_sdk_code(exc), "deployment_failed")
+
+    def test_a_compose_refusal_reports_no_effect(self):
+        policy = release_compose.ComposePolicy(True, lambda payload: (), lambda *report: None)
+        _, sink = self.run_frame(image_frame(self.fixture.raw), image_invocation(
+            self.fixture, executor=ReleaseExecutor(), compose_policy=policy))
+        receipt = sink.receipt()
+        self.assertEqual((receipt["status"], receipt["effect"], receipt["error_code"]),
+                         ("failed", "none", "compose_approval_required"))
+
+    def test_an_unknown_compose_source_from_the_sdk_is_rejected(self):
+        identity = image_fixtures.IDENTITY
+        result = pt.DeploymentResult(
+            image=image_fixtures.IMAGE, project_name="sample", environment="staging",
+            source_repository=identity.repository, source_sha=identity.sha, run_id=identity.run_id,
+            attempt=identity.attempt, services=("db", "web", "worker"), migrated=True, compose_source="pinned")
+        with mock.patch.object(pt, "execute_image_deployment", return_value=result):
+            _, sink = self.run_frame(image_frame(self.fixture.raw))
+        receipt = sink.receipt()
+        self.assertEqual((receipt["status"], receipt["error_code"]), ("failed", "sdk_result_invalid"))
 
     def test_writer_capability_checked_before_effect_and_lost_ack_is_not_retried(self):
         executor = image_fixtures.FakeExecutor()

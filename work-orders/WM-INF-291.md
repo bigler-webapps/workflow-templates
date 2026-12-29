@@ -51,3 +51,12 @@ WO-Format: 2
 Gate #1 approved by the operator 2026-12-28 (recorded in `webapp-management` WM-INF-291, webapp-management@6e4f265a).
 
 ## Completion
+
+- Tests (T1 of the leading work order): `tests.py --scope release-actions` PASS, 72 tests; `tests.py --scope prebuilt-target` PASS, 308 tests (WSL runner, which writes no gate file).
+- Review: lenses requirements, engineering, tests, sec_review (agy/gemini-helium-medium and -high), one round plus a delta of the fixes (engineering, sec_review); 31 raised, 17 accepted, worst accepted: defect; no blocker.
+- Not accepted: duplicates; by design (the file names the services, so a release receipt is checked for shape and for the migrate and one-shot services only, and the receipt is the server's own statement anyway; `service:<name>` namespaces are judged by the caller's `judge`, not by the fixed bans; a shadow run never stops a deploy); already handled by existing validation; two performance or style notes without effect.
+- Change after the delta review (self-check): the pre-release test now also rejects `~` suffixes and words starting with a marker, four markers were added, the document lists them, and tests were added for this and for a timeout on a foreign image. It only refuses more than before; `prebuilt-target` rerun green.
+- Carried: 1 row in `work-orders/carried.md` (short pre-release markers).
+- For the server check in `webapp-management` (landing 2): add `prebuilt_release_compose.py` to every fixed SDK file list; its `judge` must stop `service:<name>` namespaces and unknown keys as privileged.
+- Part B: accurate
+- Lessons learned: `tests.py` runs only the last `--scope` of a call, so one scope per call; tests that pick subprocess calls by position break as soon as a call is added.

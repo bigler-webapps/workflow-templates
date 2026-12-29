@@ -26,6 +26,7 @@ import threading
 import time
 from typing import Callable, Mapping, Protocol
 
+import prebuilt_release_compose as release_compose
 import release_manifest
 
 if os.name != "nt":
@@ -147,12 +148,29 @@ class DeploymentResult:
     attempt: int
     services: tuple[str, ...]
     migrated: bool
+    compose_sha256: str | None = None  # the release file that was used; None for the pinned files
+    # "release" or "approved" (pinned, the image carries no file); None without a policy or in shadow mode.
+    compose_source: str | None = None
 
 
 @dataclass(frozen=True)
 class _CommandResult:
     returncode: int
     stdout: bytes
+
+
+@dataclass(frozen=True)
+class _Rendered:
+    """One rendered and checked service set; `temporary` files live until the model reload succeeded."""
+
+    config: dict
+    config_raw: bytes
+    released: dict[str, str]
+    wanted_images: dict[str, str]
+    expected_services: set[str]
+    health_required: set[str]
+    compose_base: tuple[str, ...]
+    temporary: tuple[Path, ...]
 
 
 class _Executor(Protocol):
@@ -936,7 +954,7 @@ def _lock_configurations(parent: Path, identity: tuple[int, ...]) -> int | None:
 
 
 def _write_private_file(path: Path, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
         stream = os.fdopen(fd, "wb")
     except BaseException:
@@ -961,18 +979,131 @@ def _older_configurations(parent: Path, prefix: str) -> dict[Path, tuple[int, ..
     return older
 
 
-def _discard_older_configurations(older: dict[Path, tuple[int, ...]]) -> None:
+def _discard_older_configurations(older: dict[Path, tuple[int, ...]], release_files: tuple[str, ...] = ()) -> None:
     for directory, identity in older.items():
         if _identity(directory, kind="dir", required_mode=0o700) != identity:
             _fail("cleanup_identity_changed")
         files = list(directory.iterdir())
-        if any(path.name not in {_DEPLOYED_COMPOSE, _RENDER_OVERRIDE} for path in files):
+        # An interrupted release-file render can leave that file beside the other two.
+        if any(path.name not in {_DEPLOYED_COMPOSE, _RENDER_OVERRIDE, *release_files} for path in files):
             continue
         for path in files:
             _identity(path, kind="file", required_mode=0o600)
         for path in files:
             path.unlink()
         directory.rmdir()
+
+
+def _render_checked(
+    run: Callable, *, target: TargetSpec, app: Path, runtime: Path, directory: Path,
+    snapshots: dict, files: tuple[str, ...], released: dict[str, str], sidecars: dict[str, str],
+    temporary: tuple[Path, ...] = (),
+) -> _Rendered:
+    """Render `files` with the released images and hold the result to the expected service set."""
+    override = directory / _RENDER_OVERRIDE
+    # !reset removes a base build mapping; plain null would inherit it.
+    override_data = ("services:\n" + "".join(
+        f"  {service}:\n    image: {json.dumps(released[service])}\n    build: !reset null\n"
+        f"    env_file: [{json.dumps(str(runtime))}]\n"
+        for service in released)).encode("ascii")
+    _write_private_file(override, override_data)
+    snapshots[override] = _identity(override, kind="file")
+    compose_base = (*_DOCKER, "compose", "--project-name", target.project_name,
+                    "--project-directory", str(app))
+    compose_prefix = list(compose_base)
+    for filename in files:
+        compose_prefix.extend(("--file", filename))
+    compose_prefix.extend(("--file", str(override)))
+    compose_prefix.extend(("--env-file", str(runtime)))
+    config_raw = run(tuple(compose_prefix) + ("config", "--format", "json"), capture=True)
+    config = _safe_json(config_raw)
+    if type(config) is not dict or type(config.get("services")) is not dict:
+        _fail("compose_config_invalid")
+    service_config = config["services"]
+    expected_services = set(released) | set(sidecars)
+    if set(service_config) != expected_services:
+        _fail("compose_services_mismatch")
+    _validate_rendered_mounts(config, target)
+    wanted_images = {**sidecars, **released}
+    one_shot = frozenset(target.one_shot_services)
+    health_required = set()
+    for service, rendered in service_config.items():
+        if type(rendered) is not dict or "build" in rendered:
+            _fail("compose_build_rejected")
+        if "env_file" in rendered:
+            _fail("compose_configuration_not_reusable")
+        wanted = wanted_images[service]
+        if rendered.get("image") != wanted:
+            _fail("compose_image_mismatch")
+        if service in one_shot:
+            # A one-shot helper must not restart by itself: it runs once, exits, and is judged by its exit code.
+            deploy = rendered.get("deploy")
+            restart_policy = deploy.get("restart_policy") if type(deploy) is dict else None
+            condition = restart_policy.get("condition") if type(restart_policy) is dict else None
+            if rendered.get("restart") not in (None, "no") or condition not in (None, "none"):
+                _fail("one_shot_restart_invalid")
+        healthcheck = rendered.get("healthcheck")
+        if healthcheck is not None:
+            if (type(healthcheck) is not dict or ("disable" in healthcheck
+                    and type(healthcheck["disable"]) is not bool)):
+                _fail("compose_healthcheck_invalid")
+            if healthcheck.get("disable") is not True and healthcheck.get("test") != ["NONE"]:
+                health_required.add(service)
+    return _Rendered(config, config_raw, released, wanted_images, expected_services, health_required,
+                     compose_base, (override, *temporary))
+
+
+def _check_compose_policy(policy: object, target: TargetSpec) -> None:
+    if policy is None:
+        return
+    release_compose.validate_policy(policy, PrebuiltTargetError, _SERVICE)
+    # The release file replaces exactly one control and is written under its name.
+    if len(target.compose) != 1 or target.compose[0].filename == _RENDER_OVERRIDE:
+        _fail("compose_policy_invalid")
+
+
+def _render_release(
+    policy: object, *, runner: Callable, target: TargetSpec, app: Path, runtime: Path,
+    temp_parent: Path, output_dir: Path, snapshots: dict, pinned_released: Callable[[], dict],
+    pinned_sidecars: dict[str, str], release_images: Callable, pull_primary: bool, source_sha: str,
+) -> tuple[_Rendered, str | None, str | None, str | None]:
+    """(rendered, release file sha256, primary image, compose source); sha256 and image are None for pinned files."""
+    scratch: Path | None = None
+
+    def render_file(payload: bytes, released: dict, sidecars: dict) -> _Rendered:
+        nonlocal scratch
+        directory, current = output_dir, snapshots
+        if not policy.enforce:
+            # A shadow run renders apart, so the pinned deploy after it starts from an untouched state.
+            scratch = Path(tempfile.mkdtemp(prefix=f"prebuilt-target-shadow-{target.project_name}-", dir=temp_parent))
+            directory, current = scratch, dict(snapshots)
+            current[scratch] = _identity(scratch, kind="dir", required_mode=0o700)
+        control = directory / target.compose[0].filename
+        _write_private_file(control, payload)
+        current[control] = _identity(control, kind="file", required_mode=0o600)
+        return _render_checked(runner(current), target=target, app=app, runtime=runtime, directory=directory,
+                               snapshots=current, files=(str(control),), released=released, sidecars=sidecars,
+                               temporary=(control,))
+
+    if policy is not None:
+        tools = release_compose.ReleaseTools(
+            error=PrebuiltTargetError, run=runner(snapshots), docker=_DOCKER, safe_json=_safe_json,
+            validate_control=_validate_compose_control, valid_image=_valid_pinned_image,
+            service_pattern=_SERVICE, max_services=MAX_SERVICES)
+        try:
+            admitted = release_compose.admit_release(
+                tools, policy, target=target, source_sha=source_sha, release_images=release_images,
+                pull_primary=pull_primary, render=render_file)
+        finally:
+            if scratch is not None:
+                shutil.rmtree(scratch, ignore_errors=True)
+        if admitted is not None:
+            return admitted.rendered, admitted.sha256, admitted.primary_image, "release"
+    rendered = _render_checked(
+        runner(snapshots), target=target, app=app, runtime=runtime, directory=output_dir, snapshots=snapshots,
+        files=tuple(control.filename for control in target.compose), released=pinned_released(),
+        sidecars=pinned_sidecars)
+    return rendered, None, None, "approved" if policy is not None and policy.enforce else None
 
 
 def execute_image_deployment(
@@ -986,6 +1117,7 @@ def execute_image_deployment(
     clock: Callable[[], float] = time.monotonic,
     deadline: float | None = None,
     recovery: object | None = None,
+    compose_policy: release_compose.ComposePolicy | None = None,
 ) -> DeploymentResult:
     """Validate, pull and activate one immutable image using target Docker.
 
@@ -993,6 +1125,7 @@ def execute_image_deployment(
     scoped runtime-env provider. This function runs only on the app target.
     """
     app, runtime, docker_config, temp_parent, sidecars = _validate_target(target, expected_identity)
+    _check_compose_policy(compose_policy, target)
     if type(raw_manifest) is not bytes or len(raw_manifest) > 16384:
         _fail("manifest_bytes_required")
     if (type(expected_image_namespace) is not str or len(expected_image_namespace) > 256
@@ -1079,65 +1212,26 @@ def execute_image_deployment(
         older_configurations = _older_configurations(temp_parent, prefix)
         output_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=temp_parent))
         output_identity = _identity(output_dir, kind="dir", required_mode=0o700)
-        override = output_dir / _RENDER_OVERRIDE
-        # !reset removes a base build mapping; plain null would inherit it.
-        override_data = ("services:\n" + "".join(
-            f"  {service}:\n    image: {json.dumps(released[service])}\n    build: !reset null\n"
-            f"    env_file: [{json.dumps(str(runtime))}]\n"
-            for service in (*target.image_services, *(item[0] for item in target.additional_image_services)))).encode("ascii")
-        _write_private_file(override, override_data)
-        override_identity = _identity(override, kind="file")
         snapshots[output_dir] = output_identity
-        snapshots[override] = override_identity
-        compose_base = (*_DOCKER, "compose", "--project-name", target.project_name,
-                        "--project-directory", str(app))
-        compose_prefix = list(compose_base)
-        for control in target.compose:
-            compose_prefix.extend(("--file", control.filename))
-        compose_prefix.extend(("--file", str(override)))
-        compose_prefix.extend(("--env-file", str(runtime)))
-        render_prefix = tuple(compose_prefix)
         child_env = {"PATH": os.defpath, "HOME": str(Path.home()), "LANG": "C.UTF-8",
                      "LC_ALL": "C.UTF-8", "DOCKER_CONFIG": str(docker_config)}
         selected_executor = executor if executor is not None else _SubprocessExecutor()
-        run = lambda args, capture=False: _run(
+        runner = lambda current: lambda args, capture=False: _run(
             selected_executor, args, cwd=str(app), env=child_env,
             timeout=whole_deadline - _now(clock), capture=capture,
-            deadline=whole_deadline, clock=clock, snapshots=snapshots,
+            deadline=whole_deadline, clock=clock, snapshots=current,
         )
-        config_raw = run(render_prefix + ("config", "--format", "json"), capture=True)
-        config = _safe_json(config_raw)
-        if type(config) is not dict or type(config.get("services")) is not dict:
-            _fail("compose_config_invalid")
-        service_config = config["services"]
-        expected_services = set(released) | {name for name, _ in sidecars}
-        if set(service_config) != expected_services:
-            _fail("compose_services_mismatch")
-        _validate_rendered_mounts(config, target)
-        wanted_images = {**dict(sidecars), **released}
-        health_required = set()
-        for service, rendered in service_config.items():
-            if type(rendered) is not dict or "build" in rendered:
-                _fail("compose_build_rejected")
-            if "env_file" in rendered:
-                _fail("compose_configuration_not_reusable")
-            wanted = wanted_images[service]
-            if rendered.get("image") != wanted:
-                _fail("compose_image_mismatch")
-            if service in one_shot:
-                # A one-shot helper must not restart by itself: it runs once, exits, and is judged by its exit code.
-                deploy = rendered.get("deploy")
-                restart_policy = deploy.get("restart_policy") if type(deploy) is dict else None
-                condition = restart_policy.get("condition") if type(restart_policy) is dict else None
-                if rendered.get("restart") not in (None, "no") or condition not in (None, "none"):
-                    _fail("one_shot_restart_invalid")
-            healthcheck = rendered.get("healthcheck")
-            if healthcheck is not None:
-                if (type(healthcheck) is not dict or ("disable" in healthcheck
-                        and type(healthcheck["disable"]) is not bool)):
-                    _fail("compose_healthcheck_invalid")
-                if healthcheck.get("disable") is not True and healthcheck.get("test") != ["NONE"]:
-                    health_required.add(service)
+        run = runner(snapshots)
+        images = {expected_image_namespace: image,
+                  **{namespace: released[service] for service, _, namespace in target.additional_image_services}}
+        rendered_release, compose_sha256, _, compose_source = _render_release(
+            compose_policy, runner=runner, target=target, app=app, runtime=runtime, temp_parent=temp_parent,
+            output_dir=output_dir, snapshots=snapshots, pinned_released=lambda: released,
+            pinned_sidecars=dict(sidecars), release_images=lambda: (image, images), pull_primary=True,
+            source_sha=expected_identity.sha)
+        config, config_raw = rendered_release.config, rendered_release.config_raw
+        expected_services, wanted_images = rendered_release.expected_services, rendered_release.wanted_images
+        health_required, compose_base = rendered_release.health_required, rendered_release.compose_base
 
         # The canonical Compose model embeds the resolved environment. Recovery
         # receives only the label paths, so it must be able to reload this model
@@ -1150,8 +1244,9 @@ def execute_image_deployment(
         reloaded = run(command_prefix + ("config", "--format", "json"), capture=True)
         if _safe_json(reloaded) != config:
             _fail("compose_configuration_not_reusable")
-        override.unlink()
-        del snapshots[override]
+        for temporary in rendered_release.temporary:
+            temporary.unlink()
+            del snapshots[temporary]
         if configuration_lock is not None:
             output_fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -1287,12 +1382,13 @@ def execute_image_deployment(
                 })
             except BaseException:
                 _fail("recovery_completion_failed")
-        _discard_older_configurations(older_configurations)
+        _discard_older_configurations(older_configurations, tuple(item.filename for item in target.compose))
         deployment_result = DeploymentResult(
             image=image, project_name=target.project_name, environment=target.environment,
             source_repository=expected_identity.repository, source_sha=expected_identity.sha,
             run_id=expected_identity.run_id, attempt=expected_identity.attempt,
-            services=tuple(sorted(expected_services)), migrated=migrated,
+            services=tuple(sorted(expected_services)), migrated=migrated, compose_sha256=compose_sha256,
+            compose_source=compose_source,
         )
     except PrebuiltTargetError as exc:
         failure = exc
@@ -1345,19 +1441,25 @@ def execute_image_recreate(
     target: TargetSpec, executor: _Executor | None = None,
     clock: Callable[[], float] = time.monotonic, deadline: float | None = None,
     recovery: object | None = None,
+    compose_policy: release_compose.ComposePolicy | None = None,
 ) -> DeploymentResult:
     """Recreate a target at its supplied immutable release images."""
     if type(released_images) is not dict:
         _fail("recreate_images_invalid")
+    # An enforced release file names its own services; the record only supplies the digest per image namespace.
+    from_file = getattr(compose_policy, "enforce", None) is True
     try:
         expected_released = set(target.image_services) | {s for s, _, _ in target.additional_image_services}
-        valid_images = (set(released_images) == expected_released and all(
+        names_valid = (bool(released_images) and all(_plain_text(name, _SERVICE) for name in released_images)
+                       if from_file else set(released_images) == expected_released)
+        valid_images = (names_valid and all(
             _valid_pinned_image(value) and "@sha256:" in value for value in released_images.values()))
     except (AttributeError, TypeError, ValueError):
         _fail("recreate_images_invalid")
     if not valid_images:
         _fail("recreate_images_invalid")
     app, runtime, docker_config, temp_parent, sidecars = _validate_target(target, expected_identity)
+    _check_compose_policy(compose_policy, target)
     if not callable(clock):
         _fail("executor_invalid")
     if executor is not None and not callable(getattr(executor, "run", None)):
@@ -1373,8 +1475,7 @@ def execute_image_recreate(
         _fail("deadline_exceeded")
     snapshots, _ = _private_inputs(target, app, runtime, docker_config, temp_parent)
     _check_snapshots(snapshots)
-    released = dict(released_images)
-    image = released[target.image_services[0]]
+    released_images = dict(released_images)
     one_shot = frozenset(target.one_shot_services)
     if not _release_ref_allowed(target.environment, expected_identity.repository, expected_identity.ref):
         _fail("environment_ref_mismatch")
@@ -1393,65 +1494,37 @@ def execute_image_recreate(
         older_configurations = _older_configurations(temp_parent, prefix)
         output_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=temp_parent))
         output_identity = _identity(output_dir, kind="dir", required_mode=0o700)
-        override = output_dir / _RENDER_OVERRIDE
-        # !reset removes a base build mapping; plain null would inherit it.
-        override_data = ("services:\n" + "".join(
-            f"  {service}:\n    image: {json.dumps(released[service])}\n    build: !reset null\n"
-            f"    env_file: [{json.dumps(str(runtime))}]\n"
-            for service in (*target.image_services, *(item[0] for item in target.additional_image_services)))).encode("ascii")
-        _write_private_file(override, override_data)
-        override_identity = _identity(override, kind="file")
         snapshots[output_dir] = output_identity
-        snapshots[override] = override_identity
-        compose_base = (*_DOCKER, "compose", "--project-name", target.project_name,
-                        "--project-directory", str(app))
-        compose_prefix = list(compose_base)
-        for control in target.compose:
-            compose_prefix.extend(("--file", control.filename))
-        compose_prefix.extend(("--file", str(override)))
-        compose_prefix.extend(("--env-file", str(runtime)))
-        render_prefix = tuple(compose_prefix)
         child_env = {"PATH": os.defpath, "HOME": str(Path.home()), "LANG": "C.UTF-8",
                      "LC_ALL": "C.UTF-8", "DOCKER_CONFIG": str(docker_config)}
         selected_executor = executor if executor is not None else _SubprocessExecutor()
-        run = lambda args, capture=False: _run(
+        runner = lambda current: lambda args, capture=False: _run(
             selected_executor, args, cwd=str(app), env=child_env,
             timeout=whole_deadline - _now(clock), capture=capture,
-            deadline=whole_deadline, clock=clock, snapshots=snapshots,
+            deadline=whole_deadline, clock=clock, snapshots=current,
         )
-        config_raw = run(render_prefix + ("config", "--format", "json"), capture=True)
-        config = _safe_json(config_raw)
-        if type(config) is not dict or type(config.get("services")) is not dict:
-            _fail("compose_config_invalid")
-        service_config = config["services"]
-        expected_services = set(released) | {name for name, _ in sidecars}
-        if set(service_config) != expected_services:
-            _fail("compose_services_mismatch")
-        _validate_rendered_mounts(config, target)
-        wanted_images = {**dict(sidecars), **released}
-        health_required = set()
-        for service, rendered in service_config.items():
-            if type(rendered) is not dict or "build" in rendered:
-                _fail("compose_build_rejected")
-            if "env_file" in rendered:
-                _fail("compose_configuration_not_reusable")
-            wanted = wanted_images[service]
-            if rendered.get("image") != wanted:
-                _fail("compose_image_mismatch")
-            if service in one_shot:
-                # A one-shot helper must not restart by itself: it runs once, exits, and is judged by its exit code.
-                deploy = rendered.get("deploy")
-                restart_policy = deploy.get("restart_policy") if type(deploy) is dict else None
-                condition = restart_policy.get("condition") if type(restart_policy) is dict else None
-                if rendered.get("restart") not in (None, "no") or condition not in (None, "none"):
-                    _fail("one_shot_restart_invalid")
-            healthcheck = rendered.get("healthcheck")
-            if healthcheck is not None:
-                if (type(healthcheck) is not dict or ("disable" in healthcheck
-                        and type(healthcheck["disable"]) is not bool)):
-                    _fail("compose_healthcheck_invalid")
-                if healthcheck.get("disable") is not True and healthcheck.get("test") != ["NONE"]:
-                    health_required.add(service)
+        run = runner(snapshots)
+
+        def pinned_released() -> dict:
+            names = (*target.image_services, *(item[0] for item in target.additional_image_services))
+            if set(released_images) != set(names):
+                _fail("recreate_images_invalid")
+            return {service: released_images[service] for service in names}
+
+        additional_namespaces = {namespace for _, _, namespace in target.additional_image_services}
+        rendered_release, compose_sha256, primary_image, compose_source = _render_release(
+            compose_policy, runner=runner, target=target, app=app, runtime=runtime, temp_parent=temp_parent,
+            output_dir=output_dir, snapshots=snapshots, pinned_released=pinned_released,
+            pinned_sidecars=dict(sidecars),
+            release_images=lambda: release_compose.images_by_namespace(
+                released_images, additional_namespaces, PrebuiltTargetError),
+            pull_primary=False, source_sha=expected_identity.sha)
+        config, config_raw = rendered_release.config, rendered_release.config_raw
+        released = rendered_release.released
+        expected_services, wanted_images = rendered_release.expected_services, rendered_release.wanted_images
+        health_required, compose_base = rendered_release.health_required, rendered_release.compose_base
+        sidecar_names = expected_services - set(released)
+        image = primary_image if primary_image is not None else released[target.image_services[0]]
 
         # The canonical Compose model embeds the resolved environment. Recovery
         # receives only the label paths, so it must be able to reload this model
@@ -1464,8 +1537,9 @@ def execute_image_recreate(
         reloaded = run(command_prefix + ("config", "--format", "json"), capture=True)
         if _safe_json(reloaded) != config:
             _fail("compose_configuration_not_reusable")
-        override.unlink()
-        del snapshots[override]
+        for temporary in rendered_release.temporary:
+            temporary.unlink()
+            del snapshots[temporary]
         if configuration_lock is not None:
             output_fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -1513,7 +1587,7 @@ def execute_image_recreate(
             recovery.before_activate()
         activation_attempted = True
         # --no-deps skips the dependency wait a plain up would do, so the sidecars (the dependencies) are waited for here.
-        for names, wait in ((sorted(set(dict(sidecars)) - one_shot), ("--wait",)), (sorted(set(released) - one_shot), ())):
+        for names, wait in ((sorted(sidecar_names - one_shot), ("--wait",)), (sorted(set(released) - one_shot), ())):
             if names:
                 run(command_prefix + ("up", "--detach", *wait, "--no-build", "--pull", "never",
                                       "--force-recreate", "--no-deps", *names))
@@ -1593,12 +1667,13 @@ def execute_image_recreate(
         # One-shot containers are not recreated and keep the configuration label of the deployment that ran them, which
         # recovery reloads: with one-shot services the older generations stay until a later complete deployment replaces them.
         if not one_shot:
-            _discard_older_configurations(older_configurations)
+            _discard_older_configurations(older_configurations, tuple(item.filename for item in target.compose))
         deployment_result = DeploymentResult(
             image=image, project_name=target.project_name, environment=target.environment,
             source_repository=expected_identity.repository, source_sha=expected_identity.sha,
             run_id=expected_identity.run_id, attempt=expected_identity.attempt,
-            services=tuple(sorted(expected_services)), migrated=migrated,
+            services=tuple(sorted(expected_services)), migrated=migrated, compose_sha256=compose_sha256,
+            compose_source=compose_source,
         )
     except PrebuiltTargetError as exc:
         failure = exc

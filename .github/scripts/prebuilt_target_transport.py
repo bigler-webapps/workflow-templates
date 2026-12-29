@@ -100,6 +100,7 @@ class DeploymentReceipt:
     artifact_sha256: str | None = None
     error_code: str | None = None
     recovery_required: bool = False
+    compose_source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,7 +273,7 @@ def _validate_config(config: object) -> tuple[TransportConfig, tuple[_FileSnapsh
                 raise ValueError
             image_target._validate_target(c.target, c.expected_identity)
             services = tuple(sorted((*c.target.image_services,
-                                     *(item[0] for item in c.target.additional_image_services),
+                                     *(name for name, _, _ in c.target.additional_image_services),
                                      *(name for name, _ in c.target.sidecar_images))))
         else:
             if (type(c.target) is not static_target.StaticTargetSpec
@@ -399,18 +400,32 @@ def _parse_receipt(raw: bytes, config: TransportConfig, services: tuple[str, ...
             if config.output_kind == "image":
                 expected_keys = common | {"health", "image", "services", "migrated"}
                 image = parsed["output"]["image"]
+                reported = value.get("services")
+                source = value.get("compose_source")
+                if "compose_source" in value:
+                    if type(source) is not str or source not in target_entry.COMPOSE_SOURCES:
+                        raise ValueError
+                    expected_keys = expected_keys | {"compose_source"}
+                if (type(reported) is not list
+                        or any(type(item) is not str or not image_target._SERVICE.fullmatch(item) for item in reported)):
+                    raise ValueError
+                if source == "release":
+                    # The release file names the services: shape, and the services the target depends on.
+                    required = {*target.one_shot_services, target.migrate_service} - {None}
+                    if (not 1 <= len(reported) <= image_target.MAX_SERVICES
+                            or reported != sorted(set(reported)) or not required <= set(reported)):
+                        raise ValueError
+                elif tuple(reported) != services:
+                    raise ValueError
                 if (set(value) != expected_keys or value.get("health") != "healthy"
                         or value.get("image") != image or type(value.get("image")) is not str
-                        or type(value.get("services")) is not list
-                        or tuple(value["services"]) != services
-                        or any(type(item) is not str for item in value["services"])
                         or type(value.get("migrated")) is not bool
                         or value["migrated"] != (target.migrate_service is not None)):
                     raise ValueError
                 return DeploymentReceipt("succeeded", "verified", config.correlation,
                     ident.repository, ident.sha, ident.run_id, ident.attempt,
                     target.environment, target.project_name, config.output_kind, image=image,
-                    services=services, migrated=value["migrated"])
+                    services=tuple(reported), migrated=value["migrated"], compose_source=source)
             expected_keys = common | {"health", "artifact_id", "artifact_sha256", "image", "services"}
             digest = parsed["output"]["sha256"]
             if (set(value) != expected_keys or value.get("health") != "healthy"
@@ -442,14 +457,16 @@ def _parse_receipt(raw: bytes, config: TransportConfig, services: tuple[str, ...
                 error_code=value["error_code"], recovery_required=value["recovery_required"])
         if (set(value) != expected_keys or value.get("status") != "failed"
                 or value.get("effect") != "none" or type(value.get("error_code")) is not str
-                or value["error_code"] not in _REFUSAL_CODES
+                or value["error_code"] not in _REFUSAL_CODES | target_entry.COMPOSE_REFUSAL_CODES
                 or type(value.get("recovery_required")) is not bool
                 or value["recovery_required"]):
             raise ValueError
+        # A compose refusal names itself, so the operator sees what has to be done.
+        code = value["error_code"]
         return DeploymentReceipt("refused", "none", config.correlation,
             ident.repository, ident.sha, ident.run_id, ident.attempt,
             target.environment, target.project_name, config.output_kind,
-            error_code="target_refused")
+            error_code=code if code in target_entry.COMPOSE_REFUSAL_CODES else "target_refused")
     except BaseException:
         raise TransportError("receipt_invalid", ambiguous=True) from None
 

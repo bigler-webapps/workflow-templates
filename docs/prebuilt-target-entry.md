@@ -28,7 +28,11 @@ The clock history guard and absolute monotonic deadline are shared with the sele
 
 Image mode calls `prebuilt_target.execute_image_deployment` with the raw manifest, the separate trusted identity/namespace/registry reader, target policy, and the same executor/clock/deadline. The SDK checks the immutable digest against its independent registry read, then performs the existing no-build pull, activation, migration, and observed service-health checks. Static mode calls `prebuilt_static_target.execute_static_deployment` with the raw manifest, selected artifact, actual bundle bytes, target policy, and the same executor/clock/deadline. The SDK verifies the selected artifact and bytes, uses the existing bounded archive preparation, runs no-build activation, and checks observed service health. Post-activation static failures retain assets for recovery as the SDK requires.
 
+`Invocation.compose_policy` (default `None`) is passed to the image SDK only when set.
+
 ## Receipt
+
+A failure with `compose_approval_required`, `compose_banned_setting`, `compose_release_invalid`, `compose_judge_failed` or `compose_report_failed` has `effect: "none"` although the SDK was entered: the SDK raises these before the stack is pulled or touched. A successful image receipt carries `compose_source` (`release` or `approved`) only when an enforced compose policy decided which file ran.
 
 The adapter writes one compact JSON object followed by LF. Its encoded size is at most 4096 bytes. The receipt contains only the version, trusted correlation, status/effect, trusted source repository/SHA/run/attempt, environment/project, output kind, and selected actual SDK result fields. A successful receipt includes `health: "healthy"`, the observed service list, and the immutable image; image mode also includes the SDK's migration result. Static mode includes the selected artifact ID and verified SHA-256. Failure receipts use stable error codes and an explicit `effect` of `none` for refusal before SDK entry or `unknown` after SDK entry. Static post-activation failures set `recovery_required` without returning an asset path.
 

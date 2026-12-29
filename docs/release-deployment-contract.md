@@ -67,6 +67,18 @@ control-file hygiene, pushed under the same tag, and read back from the registry
 the primary build only; an additional image is built without any build secret or build argument. The manifest stays within its
 16 KiB bound.
 
+## Compose file labels (WM-INF-291)
+
+The primary image of a release carries the compose file of its environment in four labels: `io.bigler.webapps.compose`
+(standard base64 of the exact file bytes), `io.bigler.webapps.compose.sha256` (hex SHA-256 of the same bytes),
+`io.bigler.webapps.compose.environment` (`staging` or `production`) and `io.bigler.webapps.compose.source` (the verified
+source commit). `refs/heads/develop` selects `deploy/staging.prebuilt.compose.yml`; `refs/heads/main` and the hpc-bridge release tag select
+`deploy/production.prebuilt.compose.yml`. The bytes are read from the verified source commit, not from the working tree.
+All four labels are set together; when the commit has no such file, none is set. The deploy tool treats an image as
+carrying no file only when all four are absent: any present label (an empty or inherited one too) requires the complete,
+matching set for the target's environment and the release's source commit. Additional images carry none. A symlink, a non-blob, an empty file, more than 65536 bytes or non-UTF-8 content fails the build
+as `build_control_invalid`. The manifest is unchanged.
+
 ## Python interface
 
 `ReleaseIdentity(repository, sha, ref, workflow, run_id, attempt)` carries

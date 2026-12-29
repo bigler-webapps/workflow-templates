@@ -64,6 +64,37 @@ original bytes, not a caller-parsed mapping. The result is the immutable
 environment, complete service set and whether migration ran. Errors are
 `PrebuiltTargetError` instances containing only fixed codes.
 
+## Release compose file (WM-INF-291)
+
+`execute_image_deployment` and `execute_image_recreate` accept `compose_policy` (`ComposePolicy` of
+`prebuilt_release_compose.py`); without it only the pinned controls are used. With it the target has exactly one control.
+Before any `compose pull` the executor reads the labels of the primary image (a deploy pulls that image first), validates
+the file like a control, asks `judge` (deploy mode) or compares `required_sha256` (recorded mode), derives the services
+from the file, renders exactly those bytes, applies the fixed bans (`published_ports` and `external_networks` name the only
+exceptions) and proves the version of every new foreign digest. `report` is called once per run.
+
+The bans include everything that grants host devices: `devices`, `gpus`, `runtime` and
+`deploy.resources.reservations.devices`; a `deploy`, `resources` or `reservations` value of another type than a mapping
+is banned as well. A version proof needs the same major and a version that is not older. It reads `PG_MAJOR` and
+`PG_VERSION`, else `REDIS_VERSION` or `CADDY_VERSION` (if either image has such a key, both need it), else the OCI
+version label. A version with a pre-release suffix proves nothing: a `~`, or a word starting with `rc`, `alpha`,
+`beta`, `preview`, `snapshot`, `nightly`, `pre`, `dev`, `unstable`, `experimental`, `canary` or `milestone`; package
+suffixes such as `-1.pgdg120+1` or `-alpine` do not matter.
+
+An own service's `image` equals a trusted image namespace; every other service names a digest-pinned image. The labels
+must name the target's environment and the release's source commit. An image without any compose label uses the pinned
+controls (refused in recorded mode and with `require_release_file`, which the caller sets once a release with a file has
+succeeded for the target). In recorded mode the recorded images supply the digest per namespace; service names come from
+the file.
+
+With `enforce=True` a failure stops before the stack is pulled or touched, and a failure of the release file itself raises
+`compose_approval_required`, `compose_banned_setting`, `compose_judge_failed`, `compose_report_failed` or
+`compose_release_invalid` (`report` receives the original code; a recreate keeps `compose_image_mismatch` for a namespace
+without a recorded image; an invalid or unpinned image field is a failure of the file). Failures of the environment,
+`command_timeout` included, keep their code. With `enforce=False` the run only records its
+verdict in a separate private directory and the pinned deploy follows. `DeploymentResult.compose_sha256` names the release
+file used; `compose_source` is `release`, `approved` (enforced, pinned files) or `None`.
+
 ## Data and command boundary
 
 Before a process or registry callback, the library validates complete scalar

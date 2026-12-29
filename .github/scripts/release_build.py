@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,9 @@ import tempfile
 import threading
 import time
 
+from prebuilt_release_compose import (
+    LABEL_ENVIRONMENT, LABEL_PAYLOAD, LABEL_SHA256, LABEL_SOURCE, MAX_RELEASE_COMPOSE_BYTES,
+)
 import release_manifest
 from release_manifest import ReleaseIdentity, produce_image_manifest, release_image_tag
 
@@ -296,6 +301,46 @@ def _additional_images(env: dict[str, str], owner: str, primary: str) -> list[di
         raise ReleaseBuildError("additional_images_invalid") from None
 
 
+def _git_environment(env: dict[str, str]) -> dict[str, str]:
+    return dict(_command_environment(env), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+
+def _release_compose(identity: ReleaseIdentity, env: dict[str, str], run) -> tuple[str, bytes] | None:
+    """(environment, compose file) of the release, read from the verified commit (never the working tree)."""
+    if identity.ref == "refs/heads/develop":
+        environment = "staging"
+    elif identity.ref == "refs/heads/main" or (
+            identity.ref.startswith("refs/tags/") and release_manifest.valid_source_ref(identity.repository, identity.ref)):
+        environment = "production"
+    else:
+        return None
+    path = f"deploy/{environment}.prebuilt.compose.yml"
+    try:
+        listing = run(["git", "ls-tree", identity.sha, "--", path], env=_git_environment(env), timeout=10)
+        if not listing:
+            return None
+        entry = rb"(?:100644|100755) blob [0-9a-f]{40,64}\t" + re.escape(path.encode("ascii")) + rb"\n"
+        if not re.fullmatch(entry, listing):
+            raise ValueError
+        data = run(["git", "cat-file", "blob", f"{identity.sha}:{path}"], env=_git_environment(env), timeout=10)
+        if not data or len(data) > MAX_RELEASE_COMPOSE_BYTES:
+            raise ValueError
+        data.decode("utf-8", "strict")
+    except Exception:
+        raise ReleaseBuildError("build_control_invalid") from None
+    return environment, data
+
+
+def _compose_label_args(identity: ReleaseIdentity, compose: tuple[str, bytes] | None) -> list[str]:
+    """All four compose labels, or none at all when the commit holds no file."""
+    if compose is None:
+        return []
+    environment, data = compose
+    labels = ((LABEL_PAYLOAD, base64.b64encode(data).decode("ascii")), (LABEL_SHA256, hashlib.sha256(data).hexdigest()),
+              (LABEL_ENVIRONMENT, environment), (LABEL_SOURCE, identity.sha))
+    return [part for name, value in labels for part in ("--label", f"{name}={value}")]
+
+
 def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, bytes]:
     """Run trusted identity checks, build/push, independently inspect registry."""
     if env.get("RELEASE_CONTRACT") != "v1":
@@ -304,7 +349,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
         raise ReleaseBuildError("existing_image_forbidden")
     identity, namespace = _identity(env, env.get("GITHUB_SHA", ""))
     try:
-        head = run(["git", "rev-parse", "HEAD"], env=dict(_command_environment(env), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull), timeout=10).decode("ascii", "strict").strip()
+        head = run(["git", "rev-parse", "HEAD"], env=_git_environment(env), timeout=10).decode("ascii", "strict").strip()
     except Exception:
         raise ReleaseBuildError("source_lookup_failed") from None
     if head != identity.sha:
@@ -322,6 +367,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
     additional = _additional_images(env, identity.repository.split("/", 1)[0], namespace)
     for item in additional:
         _checked_build_paths(item["dockerfile"], item["context"])
+    compose = _release_compose(identity, env, run)
     if any(ancestor.is_symlink() for ancestor in (output_dir.parent, *output_dir.parent.parents)):
         raise ReleaseBuildError("output_path_invalid")
     output_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -342,6 +388,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
                  "--build-arg", "VITE_SURVEY_APP_SITE_SLUG",
                  "--label", f"org.opencontainers.image.source=https://github.com/{identity.repository}",
                  "--label", f"org.opencontainers.image.revision={identity.sha}",
+                 *_compose_label_args(identity, compose),
                  "-t", tag_ref, "-f", str(build_control), context]
         if env.get("HRAM_ENGINE_READ_TOKEN"):
             build[2:2] = ["--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN"]

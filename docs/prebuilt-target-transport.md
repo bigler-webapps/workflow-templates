@@ -58,6 +58,13 @@ it performs no second registry read after a possible target effect. Image
 migration status must match the separately trusted target policy. The shared
 clock is checked after receipt parsing as well as process completion.
 
+The success receipt of an image release lists exactly the target's services. Only with `compose_source: "release"`,
+where the server derives the service set from the release file, is the list checked for shape instead: non-empty,
+sorted, free of duplicates, valid names, at most 32, and containing the target's migrate service and every one-shot
+service. A refusal with one of the five compose codes of the entry keeps that
+code as `error_code`; other refusals remain `target_refused`. A successful image receipt may carry `compose_source`
+(exactly `release` or `approved`), exposed as `DeploymentReceipt.compose_source`; any other value rejects the receipt.
+
 The tests use real local pipes and a process-like test endpoint. Positive image
 and static cases invoke the unchanged target stream entry and its actual SDKs
 with the existing synthetic executor fixtures. They do not start SSH, open a

@@ -19,11 +19,13 @@ from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import prebuilt_release_compose as release_compose
 import prebuilt_static_target as st
 import prebuilt_target as pt
 import prebuilt_target_entry as entry
 import prebuilt_target_transport as transport
 import release_manifest as rm
+from test_prebuilt_release_compose import ReleaseExecutor, labels as release_labels
 
 image_fixtures = importlib.import_module("test_prebuilt_target")
 static_fixtures = importlib.import_module("test_prebuilt_static_target")
@@ -719,6 +721,55 @@ class PrebuiltTargetTransportTests(TransportFixture):
         self.assertEqual(len(self.factory_calls), before)
         container.chmod(0o700)
         self.assertEqual(self.invoke(config=config).status, "succeeded")
+
+    def test_the_receipt_names_the_compose_source_only_when_a_policy_decided(self):
+        keys = []
+
+        def seen(raw):
+            keys.append("compose_source" in json.loads(raw))
+            return raw
+        self.assertIsNone(self.invoke(endpoint=self.actual_endpoint(seen)).compose_source)
+        policy = release_compose.ComposePolicy(
+            True, lambda payload: (release_compose.ComposeAdmission("current"),), lambda *report: None)
+        for source, image_labels in (("approved", {}), ("release", release_labels())):
+            with self.subTest(source):
+                self.endpoint_invocation = replace(
+                    self.endpoint_invocation, compose_policy=policy,
+                    executor=ReleaseExecutor(image_labels=image_labels))
+                self.assertEqual(self.invoke(endpoint=self.actual_endpoint(seen)).compose_source, source)
+        self.assertEqual(keys, [False, True, True])
+        for value in ("pinned", None, 1, ["release"]):
+            def mutate(raw, value=value):
+                return entry._encode_receipt({**json.loads(raw), "compose_source": value})
+            with self.subTest(value=value):
+                with self.assertRaises(transport.TransportError) as caught:
+                    self.invoke(endpoint=self.actual_endpoint(mutate))
+                self.assertEqual(caught.exception.code, "receipt_invalid")
+
+    def invoke_release(self, judge, transform=lambda raw: raw):
+        self.endpoint_invocation = replace(
+            self.endpoint_invocation, executor=ReleaseExecutor(),
+            compose_policy=release_compose.ComposePolicy(True, judge, lambda *report: None))
+        return self.invoke(endpoint=self.actual_endpoint(transform))
+
+    def test_a_compose_refusal_keeps_its_code(self):
+        result = self.invoke_release(lambda payload: ())
+        self.assertEqual((result.status, result.effect, result.error_code),
+                         ("refused", "none", "compose_approval_required"))
+
+    def test_a_release_receipt_is_checked_for_shape_and_the_services_the_target_needs(self):
+        def reporting(services):
+            return lambda raw: entry._encode_receipt({**json.loads(raw), "services": services})
+
+        def judge(payload):
+            return (release_compose.ComposeAdmission("current"),)
+        self.assertEqual(self.invoke_release(judge, reporting(["api", "web"])).services, ("api", "web"))
+        too_long = [f"s{index:02}" for index in range(pt.MAX_SERVICES)] + ["web"]
+        for services in ([], ["web", "web"], ["not valid", "web"], too_long, ["db", "worker"]):
+            with self.subTest(services=services[:3]):
+                with self.assertRaises(transport.TransportError) as caught:
+                    self.invoke_release(judge, reporting(services))
+                self.assertEqual(caught.exception.code, "receipt_invalid")
 
     def test_contradictory_unknown_effect_code_cannot_be_a_no_effect_refusal(self):
         def contradict(raw):

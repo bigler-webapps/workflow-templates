@@ -1,7 +1,9 @@
 """Offline behavioral coverage for the release-contract-v1 composite producer."""
 from __future__ import annotations
 
+import base64
 from contextlib import redirect_stdout, redirect_stderr
+import hashlib
 import io
 import json
 import shutil
@@ -54,6 +56,9 @@ class CommandStub:
         self.calls = []
         self.inspect = {"digest": "sha256:" + "a" * 64} if inspect is None else inspect
         self.fail_at = fail_at
+
+    def login_index(self):
+        return next(index for index, call in enumerate(self.calls) if call[0][:2] == ["docker", "login"])
 
     def __call__(self, argv, *, env, timeout=release_build.TIMEOUT_SECONDS, capture=True, input_bytes=None):
         self.calls.append((list(argv), dict(env), timeout, capture, input_bytes))
@@ -222,7 +227,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
         self.assertNotIn("tag", [argv[1] for argv in docker])
         self.assertEqual(push[2], f"{IMAGE_NS}:{tag}")
         self.assertEqual(inspect[4], f"{IMAGE_NS}:{tag}")
-        self.assertEqual(stub.calls[1][4], FAKE_TOKEN.encode())
+        self.assertEqual(stub.calls[stub.login_index()][4], FAKE_TOKEN.encode())
         self.assertEqual(stub.calls[-1][2], 30)
 
     def test_identity_and_malicious_inputs_fail_before_login_or_output_creation(self):
@@ -276,7 +281,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
             release_build.produce(context(), output_dir=output, run=stub)
         self.assertNotIn(FAKE_TOKEN, str(caught.exception))
         self.assertFalse(output.exists())
-        config_dir = stub.calls[1][1]["DOCKER_CONFIG"]
+        config_dir = stub.calls[stub.login_index()][1]["DOCKER_CONFIG"]
         self.assertFalse(Path(config_dir).exists())
 
     def test_inspect_output_is_bounded_and_manifest_has_no_secret(self):
@@ -313,9 +318,9 @@ class ReleaseBuildActionTests(unittest.TestCase):
         build = next(call for call in stub.calls if call[0][:2] == ["docker", "build"])
         self.assertNotIn("--secret", build[0])
         self.assertNotIn("GITHUB_TOKEN", build[1])
-        for args, environment, _, _, _ in stub.calls[2:]:
+        for args, environment, _, _, _ in stub.calls[stub.login_index() + 1:]:
             self.assertNotIn("GITHUB_TOKEN", environment)
-        self.assertFalse(Path(stub.calls[1][1]["DOCKER_CONFIG"]).exists())
+        self.assertFalse(Path(stub.calls[stub.login_index()][1]["DOCKER_CONFIG"]).exists())
 
     def test_actual_head_mismatch_and_build_failure_never_push(self):
         for failure in ("head", "build", "login", "push", "inspect"):
@@ -399,7 +404,8 @@ class ReleaseBuildActionTests(unittest.TestCase):
 from pathlib import Path
 args=sys.argv[1:]
 with open(RECORD_PATH,"a") as handle: handle.write(json.dumps([Path(sys.argv[0]).name,args])+"\\n")
-if Path(sys.argv[0]).name=="git": print(SOURCE_SHA)
+if Path(sys.argv[0]).name=="git":
+    if args[0]=="rev-parse": print(SOURCE_SHA)
 elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[3],"digest":"sha256:"+"d"*64}))
 '''
             fake = fake.replace("RECORD_PATH", repr(str(records))).replace("SOURCE_SHA", repr(SHA))
@@ -508,6 +514,76 @@ elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[
             if args[:2] != ["docker","build"]:
                 self.assertNotIn("VITE_APP_MUI_LICENSE_KEY", environment)
         self.assertEqual(Path(".dockerignore").read_text(), "node_modules\n!.env*\n")
+
+
+class ReleaseComposeLabelTests(unittest.TestCase):
+    """The primary image carries the compose file of its environment, read from the verified commit."""
+
+    def setUp(self):
+        self.fixture = tempfile.TemporaryDirectory()
+        self.old_cwd = Path.cwd()
+        os.chdir(self.fixture.name)
+        Path("backend").mkdir()
+        Path("backend/Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    def tearDown(self):
+        os.chdir(self.old_cwd)
+        self.fixture.cleanup()
+
+    def build(self, content, *, mode="100644", kind="blob", **overrides):
+        stub = CommandStub()
+        asked = []
+
+        def command(argv, **kwargs):
+            if argv[:2] == ["git", "ls-tree"]:
+                asked.append(argv[-1])
+                return b"" if content is None else f"{mode} {kind} {'1' * 40}\t{argv[-1]}\n".encode("ascii")
+            if argv[:2] == ["git", "cat-file"]:
+                self.assertEqual(argv[-1], f"{SHA}:{asked[-1]}")
+                return content
+            return stub(argv, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            release_build.produce(context(**overrides), output_dir=Path(directory) / "output", run=command)
+        argv = next(call[0] for call in stub.calls if call[0][:2] == ["docker", "build"])
+        labels = dict(argv[i + 1].split("=", 1) for i, value in enumerate(argv) if value == "--label")
+        prefix = "io.bigler.webapps.compose"
+        return asked, {name[len(prefix):]: value for name, value in labels.items() if name.startswith(prefix)}
+
+    def test_the_file_of_the_ref_environment_is_labelled_byte_for_byte(self):
+        content = b"services: {}\r\n# exact bytes\n"
+        for ref, environment in (("refs/heads/develop", "staging"), ("refs/heads/main", "production")):
+            workflow = "bigler-webapps/sample-app/.github/workflows/release.yml@" + ref
+            with self.subTest(ref=ref):
+                asked, labels = self.build(
+                    content, GITHUB_REF=ref, GITHUB_WORKFLOW_REF=workflow, RELEASE_WORKFLOW_REF=workflow)
+                self.assertEqual(asked, [f"deploy/{environment}.prebuilt.compose.yml"])
+                self.assertEqual(base64.b64decode(labels.pop("")), content)
+                self.assertEqual(labels, {".sha256": hashlib.sha256(content).hexdigest(),
+                                          ".environment": environment, ".source": SHA})
+
+    def test_without_a_file_no_compose_label_is_set(self):
+        self.assertEqual(self.build(None)[1], {})
+
+    def test_a_release_tag_gives_the_production_file_and_another_ref_none(self):
+        ref = "refs/tags/v1.2.3"
+        workflow = "bigler-webapps/hpc-bridge/.github/workflows/release.yml@" + ref
+        asked, labels = self.build(
+            b"services: {}\n", GITHUB_REPOSITORY="bigler-webapps/hpc-bridge", GITHUB_REF=ref,
+            GITHUB_WORKFLOW_REF=workflow, RELEASE_WORKFLOW_REF=workflow,
+            RELEASE_IMAGE_NAMESPACE="ghcr.io/bigler-webapps/hpc-bridge-backend")
+        self.assertEqual(asked, ["deploy/production.prebuilt.compose.yml"])
+        self.assertEqual(labels[".environment"], "production")
+        identity = ReleaseIdentity("bigler-webapps/sample-app", SHA, "refs/heads/feature",
+                                   ".github/workflows/release.yml", 1, 1)
+        self.assertIsNone(release_build._release_compose(identity, {}, lambda *a, **k: self.fail("git was asked")))
+
+    def test_symlink_non_blob_empty_oversize_and_non_utf8_are_refused(self):
+        for content, changes in ((b"x", {"mode": "120000"}), (b"x", {"mode": "040000", "kind": "tree"}),
+                                 (b"", {}), (b"x" * 65537, {}), (b"\xff", {})):
+            with self.subTest(changes=changes, size=len(content)):
+                with self.assertRaisesRegex(release_build.ReleaseBuildError, "^build_control_invalid$"):
+                    self.build(content, **changes)
 
 
 class StageDiagnosticsTests(unittest.TestCase):
