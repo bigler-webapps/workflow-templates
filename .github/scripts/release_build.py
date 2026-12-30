@@ -383,7 +383,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
         run(["docker", "login", "ghcr.io", "--username", env.get("GITHUB_ACTOR", "github-actions"), "--password-stdin"], env=docker_env, timeout=30, capture=False, input_bytes=env["GITHUB_TOKEN"].encode("utf-8"))
         stage = "docker_build"
         tag_ref = f"{namespace}:{tag}"
-        build = ["docker", "build", "--pull", "--build-arg", "VITE_APP_MUI_LICENSE_KEY",
+        build = ["docker", "build", "--pull",
                  "--build-arg", "VITE_SURVEY_APP_API_BASE_URL",
                  "--build-arg", "VITE_SURVEY_APP_SITE_SLUG",
                  "--label", f"org.opencontainers.image.source=https://github.com/{identity.repository}",
@@ -393,7 +393,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
         if env.get("HRAM_ENGINE_READ_TOKEN"):
             build[2:2] = ["--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN"]
         build_env = dict(docker_env)
-        for name in ("VITE_APP_MUI_LICENSE_KEY", "VITE_SURVEY_APP_API_BASE_URL", "VITE_SURVEY_APP_SITE_SLUG"):
+        for name in ("VITE_SURVEY_APP_API_BASE_URL", "VITE_SURVEY_APP_SITE_SLUG"):
             build_env[name] = env.get(name, "")
         if env.get("HRAM_ENGINE_READ_TOKEN"):
             build_env["HRAM_ENGINE_READ_TOKEN"] = env["HRAM_ENGINE_READ_TOKEN"]

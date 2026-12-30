@@ -6,11 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Consumers should pin composite-action `uses:` references to a released
-tag, not `@main`. The current stable tag is v2.24.0.
+tag, not `@main`. The current stable tag is v2.25.0.
 
 ---
 
 ## [Unreleased]
+
+## [2.25.0] - 2026-12-30
+
+### Changed
+
+- Callers must supply `ts_tag` to `tailnet-connect`. Staging health keeps `tag:ci-health` and uses Playwright 1.66.1 for both the container and npm package.
+
+### Removed
+
+- Removed the unused MUI licence secret and build argument from shared CI, image publishing and release builds.
+- Retired the `deploy-app` and `register-kuma-monitors` actions and the guarded deploy helper.
 
 ## [2.24.0] - 2026-12-29
 

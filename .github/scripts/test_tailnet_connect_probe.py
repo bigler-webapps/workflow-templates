@@ -135,7 +135,7 @@ PROBE_SCRIPT = _extract_probe_script()
 PROBE2_SCRIPT = _extract_probe2_script()
 
 
-def _run_script(script_text, status_json, ts_tag="tag:ci-deploy", local_ipv4s=""):
+def _run_script(script_text, status_json, ts_tag="tag:ci-health", local_ipv4s=""):
     """Execute a real extracted probe script under bash with tailscale/jq/ip
     stubbed. Shared by both ts_probe and ts_probe_2 -- they use the identical
     stub contract (STATUS_JSON_FILE, LOCAL_IPV4S, TS_TAG, GITHUB_OUTPUT)."""
@@ -190,11 +190,11 @@ def _run_script(script_text, status_json, ts_tag="tag:ci-deploy", local_ipv4s=""
     return proc, connected
 
 
-def _run_probe(status_json, ts_tag="tag:ci-deploy", local_ipv4s=""):
+def _run_probe(status_json, ts_tag="tag:ci-health", local_ipv4s=""):
     return _run_script(PROBE_SCRIPT, status_json, ts_tag, local_ipv4s)
 
 
-def _run_probe2(status_json, ts_tag="tag:ci-deploy", local_ipv4s=""):
+def _run_probe2(status_json, ts_tag="tag:ci-health", local_ipv4s=""):
     return _run_script(PROBE2_SCRIPT, status_json, ts_tag, local_ipv4s)
 
 
@@ -203,7 +203,7 @@ class WftCi26ProbeTests(unittest.TestCase):
         """The healthy warm-daemon case: the CI-6-style reuse path this
         action exists for must still work."""
         proc, connected = _run_probe(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125","fd7a:115c::1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125","fd7a:115c::1"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -216,7 +216,7 @@ class WftCi26ProbeTests(unittest.TestCase):
         reuse the unroutable daemon nor join (a join would change the shared
         daemon); it fails at once and names the remedy."""
         proc, connected = _run_probe(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             local_ipv4s="",
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -226,7 +226,7 @@ class WftCi26ProbeTests(unittest.TestCase):
 
     def test_not_running_does_not_reuse(self):
         proc, connected = _run_probe(
-            status_json='{"BackendState":"Stopped","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            status_json='{"BackendState":"Stopped","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -245,7 +245,7 @@ class WftCi26ProbeTests(unittest.TestCase):
         not pass the `grep -qF ""` degenerate case as a match. WM-INF-98: a Running,
         tagged daemon without a tailnet IPv4 fails loudly instead of joining."""
         proc, connected = _run_probe(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["fd7a:115c::1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["fd7a:115c::1"]}}',
             local_ipv4s="10.0.0.5",
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -259,7 +259,7 @@ class WftCi26ProbeTests(unittest.TestCase):
         wrongly read as routable. The daemon's own reported address is never
         actually present locally in this fixture -- must not reuse."""
         proc, connected = _run_probe(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.1"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -313,7 +313,7 @@ class WftCi26ProbeTests(unittest.TestCase):
 
         status_file = tmp / "status.json"
         status_file.write_text(
-            '{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            '{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             encoding="utf-8",
         )
         output_file = tmp / "github_output.txt"
@@ -322,7 +322,7 @@ class WftCi26ProbeTests(unittest.TestCase):
 
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
-        env["TS_TAG"] = "tag:ci-deploy"
+        env["TS_TAG"] = "tag:ci-health"
         env["STATUS_JSON_FILE"] = str(status_file)
         env["GITHUB_OUTPUT"] = str(output_file)
 
@@ -358,7 +358,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
 
     def test_running_tagged_and_routable_reuses(self):
         proc, connected = _run_probe2(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125","fd7a:115c::1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125","fd7a:115c::1"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -369,7 +369,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
         must fall through (skip connected=true), letting Join attempt 2 run,
         rather than wrongly trusting an unroutable re-probed daemon."""
         proc, connected = _run_probe2(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             local_ipv4s="",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -377,7 +377,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
 
     def test_not_running_does_not_reuse(self):
         proc, connected = _run_probe2(
-            status_json='{"BackendState":"Stopped","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            status_json='{"BackendState":"Stopped","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -395,7 +395,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
         """Guards against reintroducing the unanchored-substring bug WFT-CI-26's
         own reviewer caught in ts_probe -- must not leak back into ts_probe_2."""
         proc, connected = _run_probe2(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.1"]}}',
             local_ipv4s="100.109.210.125",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -406,7 +406,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
         case -- no TailscaleIPs entry (or only IPv6) must resolve ip4 empty
         and not pass the degenerate empty-match case as routable."""
         proc, connected = _run_probe2(
-            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["fd7a:115c::1"]}}',
+            status_json='{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["fd7a:115c::1"]}}',
             local_ipv4s="10.0.0.5",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -437,7 +437,7 @@ class WftCi27Probe2Tests(unittest.TestCase):
 
         proc, connected = _run_script(
             old_script,
-            '{"BackendState":"Running","Self":{"Tags":["tag:ci-deploy"],"TailscaleIPs":["100.109.210.125"]}}',
+            '{"BackendState":"Running","Self":{"Tags":["tag:ci-health"],"TailscaleIPs":["100.109.210.125"]}}',
             local_ipv4s="",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

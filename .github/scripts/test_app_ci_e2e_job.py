@@ -211,7 +211,8 @@ class WftCi30StructuralTests(unittest.TestCase):
         self.assertIn("inputs.dockerfile", build)
         self.assertIn("inputs.build-context", build)
         self.assertIn("HRAM_ENGINE_READ_TOKEN", build)
-        self.assertIn("VITE_APP_MUI_LICENSE_KEY", build)
+        self.assertNotIn("--build-arg", build)
+        self.assertNotRegex(build, r"(?i)licen[cs]e")
 
     def test_assertion_fails_if_full_build_is_replaced_by_target_build(self):
         build = step_body(E2E_JOB, "Build full app image")

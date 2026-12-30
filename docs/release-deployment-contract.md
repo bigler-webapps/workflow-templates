@@ -204,74 +204,10 @@ deployment evidence is established by the tests in this batch.
 
 ## Build-context hygiene in v1
 
-The source Dockerfile and effective Dockerfile-specific or context ignore file are read as bounded control data (at most128KiB each). The producer never opens an environment/key file. A private copy of the identical Dockerfile receives a generated adjacent ignore file containing the effective source rules followed by final exclusions for .env variants, .ssh/.secrets directories, PEM/key/SSH key files and Git state at any depth. Source ignore negations cannot undo the appended exclusions. The checkout and its ignore files are unchanged. [Docker documents specific-ignore precedence and last-match rules](https://docs.docker.com/build/concepts/context/); supported builder versions and an actual candidate build must still prove this integration. Missing/unsafe Dockerfile/ignore controls fail before login. Unknown runtime secrets under arbitrary filenames cannot be discovered by filename filtering: release jobs must receive no runtime secret and the CI-host compromise residual remains open. This guard neither certifies honest builds nor replaces containment. [Named build arguments use the build environment](https://docs.docker.com/reference/cli/docker/buildx/build/#build-arg); browser license/build values may still appear in intended application build output/image and are not promised to be private runtime secrets.
+The source Dockerfile and effective Dockerfile-specific or context ignore file are read as bounded control data (at most128KiB each). The producer never opens an environment/key file. A private copy of the identical Dockerfile receives a generated adjacent ignore file containing the effective source rules followed by final exclusions for .env variants, .ssh/.secrets directories, PEM/key/SSH key files and Git state at any depth. Source ignore negations cannot undo the appended exclusions. The checkout and its ignore files are unchanged. [Docker documents specific-ignore precedence and last-match rules](https://docs.docker.com/build/concepts/context/); supported builder versions and an actual candidate build must still prove this integration. Missing/unsafe Dockerfile/ignore controls fail before login. Unknown runtime secrets under arbitrary filenames cannot be discovered by filename filtering: release jobs must receive no runtime secret and the CI-host compromise residual remains open. This guard neither certifies honest builds nor replaces containment. [Named build arguments use the build environment](https://docs.docker.com/reference/cli/docker/buildx/build/#build-arg); survey API base URL and site slug may still appear in intended application build output/image and are not promised to be private runtime secrets.
 
 The dedicated CI-side static producer is documented in [Static release producer](static-release-producer.md). Its additive source passed the WFT-CI-45 scoped source gate; real uploaded-artifact compatibility, strict deployment, versioned release and consumer acceptance remain separate gates. Existing callers keep their pinned paths.
 
 ## Release producer failure diagnostics
 
 A failed `release_production_failed` names the stage that failed and, for a failed child command, a fixed outcome class: `release-build failed: release_production_failed stage=<stage> detail=<detail>`. `<stage>` is one of `build_control`, `docker_login`, `docker_build`, `docker_push`, `docker_inspect`, `manifest`; `<detail>` is `exit_<0-255>`, `timeout`, `spawn_failed`, `output_overflow` or `reader_failed` and is omitted when there is none. A failed `docker push` names `registry_refused` (authentication or permission), `network_or_timeout`, `registry_server_error` (5xx) or `rate_limited` in place of its exit code when the last line of its output carries that wording; unknown wording keeps `exit_<n>`. Stage and detail come from closed vocabularies: the push output is read only in memory, as a bounded tail, to choose the class, and no stdout, stderr, argument, path, image name, token or exception text is ever printed or stored. Every other code keeps its exact line.
-
-## Bounded connection diagnostics
-
-The legacy `deploy-app` action emits fixed phase/result codes in its three
-controlled connection blocks. The warm probe privately reads at most 65,537
-bytes per status attempt and accepts at most 65,536 bytes, counting trailing
-newlines before command substitution can strip them. Only
-a successful status read with `Running` and the requested tag yields
-`connected=true`; unavailable, malformed, oversized or failed reads select the
-existing join path. Failed direct reads are discarded before the scoped
-`sudo -n` read fallback. Neither status JSON nor raw backend state, tags,
-targets, usernames, peer topology or provider stderr is printed by these blocks.
-
-`runner_connection` reports `reused` or `join_required`.
-`runner_diagnostics=bounded_summary` is informational and executes no full
-status/netcheck dump. `target_datapath` reports `observed` or `failed` after
-direct ping and its existing scoped sudo fallback. Ping failure remains
-nonfatal; the existing SSH `true` probe decides success through
-`target_ssh=success` or `target_ssh=failed`, with the latter failing the step.
-All status, ping and SSH invocations use a 25-second GNU timeout with TERM
-and a five-second kill grace. The two attempts are sequential and each has
-its own cap; this is not a 25-second bound on the whole step. Underlying
-probe stdout/stderr is suppressed, apart from the private bounded JSON read.
-
-The join action, warm-daemon reuse, existing legacy OAuth inputs, read-only
-sudo fallback and SSH host-key policy are retained. This change does not
-establish an operations mode, CI exclusion, protected credentials or host
-custody. It does not redact third-party join logs or other deployment steps.
-Local Bash tests execute the actual YAML blocks with private synthetic CLI
-stubs; representative connectivity, cancellation and live log acceptance,
-strict prebuilt integration and independent recovery remain open.
-
-## Whole-scalar validation in the legacy deploy action
-
-The legacy `deploy-app` caller-input validation checks each complete scalar
-before later environment generation, transfer or remote-shell steps. Project
-and environment names, SSH users, optional host overrides, file-secret names
-and modes, and file-secret target subdirectories reject multiline suffixes,
-control characters, shell syntax and values outside their bounded grammars.
-The optional file-secret subdirectory still accepts safe relative paths such as
-`.ssh` and `.ssh/app`; filenames remain safe basenames, and empty optional
-values retain their existing meaning.
-The initial caller guard uses Bash builtins and requires no Python before the
-existing setup step. IPv6 lexical checks there are followed by full IP parsing
-in the configuration step before `GITHUB_ENV` is written.
-
-Configuration parsing validates the top-level mapping and the selected
-deployment fields' mapping shapes and scalar types before appending any
-generated entries to `GITHUB_ENV`. Unrelated configuration fields are not
-recursively type-validated. Explicit duplicate mapping keys are rejected;
-ordinary YAML anchors and merge overrides remain supported. The project name uses
-the existing lowercase project grammar; environment mappings, server names,
-tailnet suffixes, persistent-directory lists and each relative path are
-validated without trimming invalid input or coercing non-string YAML values.
-Declared environment mappings cannot be null. A named file secret must have
-a valid octal mode before any remote-shell step; unnamed optional entries may
-retain empty modes.
-An empty tailnet suffix retains the existing default, explicit valid host
-overrides retain precedence, and the derived remote path remains
-`/srv/apps/<project>` with `_stage` only for staging. Rejections use fixed
-diagnostics and do not echo rejected values. These checks cover only the
-legacy source-level action blocks. They do not establish strict prebuilt mode,
-private routing/custody, credential handling, caller migration, live host
-behavior, or closure of the broader release-deployment contract.

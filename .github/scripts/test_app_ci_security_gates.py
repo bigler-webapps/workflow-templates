@@ -98,9 +98,9 @@ class WftCi23StructuralTests(unittest.TestCase):
             "PIP_AUDIT_DOCKERFILE: ${{ inputs.dockerfile }}",
             "PIP_AUDIT_BUILD_CONTEXT: ${{ inputs.build-context }}",
             "HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}",
-            "VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}",
         ):
             self.assertIn(line, environment)
+        self.assertNotRegex(environment, r"(?i)licen[cs]e")
         self.assertNotIn("${{", script)
 
     def test_string_input_defaults_match_spec(self):

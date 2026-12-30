@@ -54,10 +54,8 @@ class AppCiImageBuildStructureTests(unittest.TestCase):
         self.assertIn('-f "$BACKEND_DOCKERFILE"', build["run"])
         self.assertIn('-t "$CI_IMAGE"', build["run"])
         self.assertIn("--secret id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN", build["run"])
-        self.assertIn(
-            '--build-arg "VITE_APP_MUI_LICENSE_KEY=$VITE_APP_MUI_LICENSE_KEY"',
-            build["run"],
-        )
+        self.assertNotIn("--build-arg", build["run"])
+        self.assertNotRegex(str(build["env"]), r"(?i)licen[cs]e")
         self.assertNotIn("BACKEND_TARGET", build.get("env", {}))
 
         detect = _step(IMAGE_BUILD, "Detect Dockerfile changes")

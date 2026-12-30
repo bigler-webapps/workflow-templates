@@ -26,7 +26,6 @@ STEP = CI_WORKFLOW.split("- name: pip-audit (image dependencies)\n", 1)[1]
 SCRIPT = textwrap.dedent(STEP.split("python -I - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0])
 
 TOKEN = "synthetic-engine-value"
-LICENCE = "synthetic-licence-value"
 APP = ("backend/Dockerfile", "backend/requirements.txt")
 SYSTEM = "usr/local/lib/python3.12/site-packages"
 VENV = "opt/solver-venv/lib/python3.12/site-packages"
@@ -130,7 +129,6 @@ def run_step(tools, script=SCRIPT, blocking=False, present=APP, requirements="# 
         "PIP_AUDIT_DOCKERFILE": dockerfile,
         "PIP_AUDIT_BUILD_CONTEXT": context,
         "HRAM_ENGINE_READ_TOKEN": TOKEN,
-        "VITE_APP_MUI_LICENSE_KEY": LICENCE,
         "RUNNER_TEMP": "",
     }
     output = io.StringIO()
@@ -208,7 +206,7 @@ class AuditedSetTest(unittest.TestCase):
         run_step(tools)
         [(command, environment)] = tools.builds
         self.assertEqual(command, [
-            "docker", "build", "--build-arg", "VITE_APP_MUI_LICENSE_KEY",
+            "docker", "build",
             "--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN",
             "--output", "type=tar,dest=-", "-f", str(Path("backend/Dockerfile")), ".",
         ])
@@ -347,16 +345,14 @@ class SecretTest(unittest.TestCase):
             tools = FakeTools(vulnerable=["django"], fail=failure)
             _, output = run_step(tools)
             self.assertNotIn(TOKEN, output)
-            self.assertNotIn(LICENCE, output)
             [(command, environment)] = tools.builds
             self.assertNotIn(TOKEN, " ".join(command))
-            self.assertNotIn(LICENCE, " ".join(command))
+            self.assertNotIn("--build-arg", command)
             self.assertEqual(environment["HRAM_ENGINE_READ_TOKEN"], TOKEN)
-            self.assertEqual(environment["VITE_APP_MUI_LICENSE_KEY"], LICENCE)
+            self.assertNotRegex(" ".join(environment), r"(?i)licen[cs]e")
             for command, environment in tools.runs:
                 values = " ".join(command + list(environment.values()))
                 self.assertNotIn(TOKEN, values)
-                self.assertNotIn(LICENCE, values)
 
 
 if __name__ == "__main__":

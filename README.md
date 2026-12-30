@@ -30,10 +30,8 @@ before its removal.
 | `.github/actions/publish-backend-image` | Builds or tags the backend image and publishes its immutable tag to the registry |
 | `.github/actions/publish-static-release` | Packages built static assets and publishes a run-bound release manifest |
 | `.github/actions/terraform-plan`, `terraform-apply` | Terraform plan and apply steps used by the infrastructure repository |
-| `.github/actions/tailnet-connect` | Ensures a runner is connected to the private network under its own restricted identity |
-| `.github/actions/register-kuma-monitors` | Idempotent registration of monitors in the monitoring service |
+| `.github/actions/tailnet-connect` | Ensures a runner is connected to the private network under the explicitly supplied `ts_tag` |
 | `.github/actions/check-routine-cli` | A pinned-CLI check for the scheduled routines |
-| `.github/actions/deploy-app` | Earlier hosted-job action, kept for callers pinned to an older tag; the infrastructure's own workflows no longer call it |
 | `ansible/` | The collection `biglerconsult.infra`: roles `base`, `docker`, `deploy_user`, `ufw`, `fail2ban`, `tailscale`, `tailscale_mgmt`, `github_runner`, `runner_tailnet_binding`, `runner_tailnet_firewall`, `loki`, `promtail` (see [ansible/README.md](ansible/README.md)) |
 | `docs/` | The [release contract](docs/release-deployment-contract.md) between an application's build and the deploy chain, plus the contracts for the prebuilt-target deploy entry, executor and transport, static releases and the routine CLI |
 | `toolchains/` | Pinned requirement files and the toolchain manifest of the deploy tooling |

@@ -295,10 +295,10 @@ class WftCi31StructuralTests(unittest.TestCase):
 
     def test_auth_smoke_uses_pinned_image_and_non_root_runner_uid(self):
         body = auth_step_body()
-        self.assertIn('mcr.microsoft.com/playwright:v1.63.0-noble', body)
+        self.assertIn('mcr.microsoft.com/playwright:v1.66.1-noble', body)
         self.assertIn('--user "$(id -u):$(id -g)"', body)
         self.assertIn("-e HOME=/tmp", body)
-        self.assertIn("playwright@1.63.0", body)
+        self.assertIn("playwright@1.66.1", body)
 
     def test_assertion_fails_if_container_loses_non_root_user(self):
         mutated = WORKFLOW.replace(

@@ -30,3 +30,7 @@ tests:
   staging-health:
     command: python -m pytest -q -p no:cacheprovider .github/scripts/test_staging_health_probe.py .github/scripts/test_staging_health_auth_smoke.py
     cwd: .
+  shared-ci-actions:
+    runner: wsl
+    command: python3 -m pytest -q -p no:cacheprovider .github/scripts/test_app_ci_composite_checkout.py .github/scripts/test_app_ci_database_endpoint.py .github/scripts/test_app_ci_image_build.py .github/scripts/test_check_i18n_duplicate_keys.py .github/scripts/test_ci_test_workers.py .github/scripts/test_pnpm_action_setup_dest.py .github/scripts/test_pnpm_audit_corepack.py .github/scripts/test_private_origin_keys.py .github/scripts/test_publish_backend_image.py .github/scripts/test_publish_backend_image_build_args.py .github/scripts/test_release_manifest.py .github/scripts/test_retired_actions.py .github/scripts/test_routine_cli.py .github/scripts/test_tailnet_connect_probe.py .github/scripts/test_tailnet_job_args.py .github/scripts/test_tailnet_probe_guard.py
+    cwd: .

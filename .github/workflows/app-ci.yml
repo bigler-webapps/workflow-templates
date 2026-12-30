@@ -196,8 +196,6 @@ on:
         type: boolean
         default: false
     secrets:
-      VITE_APP_MUI_LICENSE_KEY:
-        required: false
       HRAM_ENGINE_READ_TOKEN:
         required: false
 
@@ -301,7 +299,6 @@ jobs:
         # pytest-only image via `backend-target: backend_test` (CI-6/Grund A).
         env:
           HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
-          VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}
           BACKEND_TARGET: ${{ inputs.backend-target }}
           BACKEND_DOCKERFILE: ${{ inputs.dockerfile }}
           BACKEND_BUILD_CONTEXT: ${{ inputs.build-context }}
@@ -313,7 +310,6 @@ jobs:
           fi
           DOCKER_BUILDKIT=1 docker build \
             "${target_args[@]}" \
-            --build-arg "VITE_APP_MUI_LICENSE_KEY=$VITE_APP_MUI_LICENSE_KEY" \
             --secret id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             -t "$CI_IMAGE" \
@@ -466,13 +462,11 @@ jobs:
         shell: bash
         env:
           HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
-          VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}
           BACKEND_DOCKERFILE: ${{ inputs.dockerfile }}
           BACKEND_BUILD_CONTEXT: ${{ inputs.build-context }}
         run: |
           set -euo pipefail
           DOCKER_BUILDKIT=1 docker build \
-            --build-arg "VITE_APP_MUI_LICENSE_KEY=$VITE_APP_MUI_LICENSE_KEY" \
             --secret id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             -t "$CI_IMAGE" \
@@ -597,7 +591,6 @@ jobs:
           PIP_AUDIT_DOCKERFILE: ${{ inputs.dockerfile }}
           PIP_AUDIT_BUILD_CONTEXT: ${{ inputs.build-context }}
           HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
-          VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}
         run: |
           python -I - <<'PY'
           import email.parser
@@ -748,9 +741,8 @@ jobs:
 
 
           def main():
-              # Removed here, so that only the docker process ever receives them.
+              # Only the docker process receives the token.
               token = os.environ.pop("HRAM_ENGINE_READ_TOKEN", "")
-              licence = os.environ.pop("VITE_APP_MUI_LICENSE_KEY", "")
               blocking = os.environ.get("PIP_AUDIT_BLOCKING", "").strip().lower() == "true"
               dockerfile = Path(os.environ.get("PIP_AUDIT_DOCKERFILE") or "backend/Dockerfile")
               context = os.environ.get("PIP_AUDIT_BUILD_CONTEXT") or "."
@@ -763,12 +755,11 @@ jobs:
               try:
                   if not dockerfile.is_file():
                       raise AuditError("the Dockerfile does not exist: " + dockerfile.as_posix())
-                  command = ["docker", "build", "--build-arg", "VITE_APP_MUI_LICENSE_KEY",
+                  command = ["docker", "build",
                              "--secret", "id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN",
                              "--output", "type=tar,dest=-", "-f", str(dockerfile), context]
                   environments, unaudited = build_and_read(command, dict(
-                      os.environ, DOCKER_BUILDKIT="1", HRAM_ENGINE_READ_TOKEN=token,
-                      VITE_APP_MUI_LICENSE_KEY=licence))
+                      os.environ, DOCKER_BUILDKIT="1", HRAM_ENGINE_READ_TOKEN=token))
                   if required:
                       if not environments:
                           raise AuditError("found no Python packages in the image")
@@ -907,11 +898,9 @@ jobs:
       - name: Build full app image
         env:
           HRAM_ENGINE_READ_TOKEN: ${{ secrets.HRAM_ENGINE_READ_TOKEN }}
-          VITE_APP_MUI_LICENSE_KEY: ${{ secrets.VITE_APP_MUI_LICENSE_KEY }}
         run: |
           set -euo pipefail
           DOCKER_BUILDKIT=1 docker build \
-            --build-arg "VITE_APP_MUI_LICENSE_KEY=$VITE_APP_MUI_LICENSE_KEY" \
             --secret id=hram_engine_token,env=HRAM_ENGINE_READ_TOKEN \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label ci.e2e.run=${{ github.run_id }} \

@@ -1,9 +1,7 @@
 name: 'Tailnet Connect'
 description: 'Idempotently ensure the runner is on the tailnet: reuse the warm persistent daemon when already connected + tagged, only join when genuinely disconnected.'
 
-# Shared connect logic for all composites that need the tailnet (backup, restore,
-# maintenance, janitor, deploy-traefik, register-kuma, sync-kuma, …). Extracted
-# from the deploy-app v2.4.4 fix so the whole fleet gets the same robust path.
+# Callers supply the tag required for both daemon reuse and a fresh join.
 #
 # Why a probe instead of always joining: self-hosted runners keep a persistent,
 # already-authenticated tailscaled. tailscale/github-action's `tailscale up` on a
@@ -22,8 +20,7 @@ inputs:
     required: true
   ts_tag:
     description: 'Tailnet tag the ephemeral CI node carries / the warm daemon is expected to have.'
-    required: false
-    default: 'tag:ci-deploy'
+    required: true
   version:
     description: 'Tailscale CLI version for the join path.'
     required: false
@@ -40,6 +37,17 @@ runs:
         args=""
         if [ -f /etc/tailnet-runner/job-up-args ]; then args="$(cat /etc/tailnet-runner/job-up-args)"; fi
         echo "args=${args}" >> "$GITHUB_OUTPUT"
+
+    - name: Validate tailnet tag
+      id: ts_validate_tag
+      shell: bash
+      env:
+        TS_TAG: ${{ inputs.ts_tag }}
+      run: |
+        if [ -z "${TS_TAG//[[:space:]]/}" ]; then
+          echo "::error::The ts_tag input is required and must not be empty."
+          exit 1
+        fi
 
     - name: Probe existing tailnet connection
       id: ts_probe

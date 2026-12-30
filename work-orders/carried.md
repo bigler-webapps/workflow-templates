@@ -27,7 +27,13 @@ Accepted review findings that a WO deliberately did not fix (`orchestrate-codex`
 | 2026-12-22 | WFT-CI-76 | .github/scripts/release_build.py | If a process holds the push pipe open after the push exits, the reader thread outlives `_run` and can refill the cleared tail buffer (memory only, never reported). | nit |
 | 2026-12-22 | WFT-CI-76 | .github/scripts/test_release_build_action.py | The file is past the size guideline; `PushFailureClassTests` can move to its own module once the `release-actions` scope and the acceptance select name it. | nit |
 | 2026-12-22 | WFT-CI-76 | .github/scripts/test_release_build_action.py | No case pins that a last error line longer than the 8 KiB tail keeps the exit code, and the two held-pipe tests depend on the reader consuming within 1 s. | nit |
-| 2026-12-24 | WFT-CI-68 | project.yaml | No test scope runs test_deploy_app_action.py, test_pnpm_action_setup_dest.py, test_private_origin_keys.py or test_tailnet_job_args.py; two of them held a red test unnoticed. | defect |
 | 2026-12-24 | WFT-CI-68 | .github/scripts/private_origin_keys.py | No action or workflow calls the helper any more; only an environment-gated proof in webapp-management loads it by hash. Retire helper, test and doc together, or give it a caller. | nit |
 | 2026-12-24 | WFT-CI-68 | .github/actions/register-kuma-monitors/action.yml | Text still names removed actions, here and in tailnet-connect/action.yml, scripts/kuma_sync.py and the helper's docstring. | nit |
 | 2026-12-29 | WM-INF-291 | .github/scripts/prebuilt_release_compose.py | The version proof for a new foreign digest does not recognise short pre-release markers (`-a1`, `-b1`, `-m1`, `-ea.1`, `-next`) of the same numeric version and admits such a digest without an approval. | defect |
+| 2026-12-30 | WFT-CI-70 | .github/scripts/test_publish_backend_image.py | The guard against a direct publish in app-ci.yml looks for three literal strings; `docker image push`, `docker buildx build --push` or doubled blanks pass it. The strings are older than this order. | nit |
+
+## Resolved
+
+| Resolved | Key | Source WO | Resolved by | Finding |
+| --- | --- | --- | --- | --- |
+| 2026-12-30 | 658d036c | WFT-CI-68 | WFT-CI-70 | No test scope runs test_deploy_app_action.py, test_pnpm_action_setup_dest.py, test_private_origin_keys.py or test_tailnet_job_args.py; two of them held a red test unnoticed. |

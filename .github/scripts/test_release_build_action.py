@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 import yaml
 from unittest import mock
@@ -168,7 +169,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
         self.assertEqual(set(action['inputs']), {
             'release_contract', 'release_image_namespace', 'release_workflow_ref', 'release_additional_images',
             'image_tag', 'github_token', 'backend_dockerfile', 'backend_build_context', 'backend_target',
-            'hram_engine_read_token', 'vite_app_mui_license_key', 'vite_survey_app_api_base_url',
+            'hram_engine_read_token', 'vite_survey_app_api_base_url',
             'vite_survey_app_site_slug', 'existing_image',
         })
         self.assertEqual({name: output['value'] for name, output in action['outputs'].items()}, {
@@ -348,14 +349,19 @@ class ReleaseBuildActionTests(unittest.TestCase):
         # Only local Python children: never Docker, registry, network or a server.
         environment = dict(os.environ)
         self.assertEqual(release_build._run([sys.executable, "-c", "print('ok')"], env=environment, timeout=3), b"ok\r\n" if os.name == "nt" else b"ok\n")
-        for program, expected in [
-            ("import sys; sys.stdout.buffer.write(b'x'*200000)", "registry_metadata_too_large"),
-            ("import time; time.sleep(10)", "command_failed"),
-            ("import sys; sys.stderr.write('" + FAKE_TOKEN + "'); sys.exit(2)", "command_failed"),
+        # Only the sleeping child may hit the timeout; the others need time to start an interpreter.
+        for program, expected, timeout, max_elapsed in [
+            ("import sys; sys.stdout.buffer.write(b'x'*200000)", "registry_metadata_too_large", 10, None),
+            ("import time; time.sleep(10)", "command_failed", 0.2, 8),
+            ("import sys; sys.stderr.write('" + FAKE_TOKEN + "'); sys.exit(2)", "command_failed", 10, None),
         ]:
-            with self.subTest(program=program), self.assertRaisesRegex(release_build.ReleaseBuildError, expected) as caught:
-                release_build._run([sys.executable, "-c", program], env=environment, timeout=0.2)
-            self.assertNotIn(FAKE_TOKEN, "".join(traceback.format_exception(caught.exception)))
+            with self.subTest(program=program):
+                started = time.monotonic()
+                with self.assertRaisesRegex(release_build.ReleaseBuildError, expected) as caught:
+                    release_build._run([sys.executable, "-c", program], env=environment, timeout=timeout)
+                if max_elapsed is not None:
+                    self.assertLess(time.monotonic() - started, max_elapsed)
+                self.assertNotIn(FAKE_TOKEN, "".join(traceback.format_exception(caught.exception)))
 
     def test_main_diagnostics_and_artifacts_never_echo_command_secrets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -456,7 +462,6 @@ elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[
                 "GITHUB_TOKEN":"github_token",
                 "BACKEND_DOCKERFILE":"backend_dockerfile", "BACKEND_BUILD_CONTEXT":"backend_build_context",
                 "HRAM_ENGINE_READ_TOKEN":"hram_engine_read_token", "EXISTING_IMAGE":"existing_image",
-                "VITE_APP_MUI_LICENSE_KEY":"vite_app_mui_license_key",
                 "VITE_SURVEY_APP_API_BASE_URL":"vite_survey_app_api_base_url",
                 "VITE_SURVEY_APP_SITE_SLUG":"vite_survey_app_site_slug"}
             self.assertEqual(steps["release"]["env"], dict({key:"${{ inputs."+value+" }}" for key,value in expected_environment.items()}, ACTION_PATH="${{ github.action_path }}"))
@@ -503,16 +508,18 @@ elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[
                 seen.append(control)
             return stub(args, **kwargs)
         with tempfile.TemporaryDirectory() as directory:
-            release_build.produce(context(VITE_APP_MUI_LICENSE_KEY="fake-browser-license"), output_dir=Path(directory)/"output", run=command)
+            release_build.produce(context(VITE_SURVEY_APP_API_BASE_URL="https://example.org", VITE_SURVEY_APP_SITE_SLUG="demo"), output_dir=Path(directory)/"output", run=command)
         self.assertEqual(len(seen),1)
         self.assertFalse(seen[0].exists())
         build = next(call for call in stub.calls if call[0][:2]==["docker","build"])
-        self.assertIn("VITE_APP_MUI_LICENSE_KEY", build[0])
-        self.assertNotIn("fake-browser-license", " ".join(build[0]))
-        self.assertEqual(build[1]["VITE_APP_MUI_LICENSE_KEY"], "fake-browser-license")
-        for args, environment, _, _, _ in stub.calls:
-            if args[:2] != ["docker","build"]:
-                self.assertNotIn("VITE_APP_MUI_LICENSE_KEY", environment)
+        args, environment = build[:2]
+        names = [args[i + 1] for i, arg in enumerate(args) if arg == "--build-arg"]
+        self.assertEqual(names, ["VITE_SURVEY_APP_API_BASE_URL", "VITE_SURVEY_APP_SITE_SLUG"])
+        self.assertEqual([environment[name] for name in names], ["https://example.org", "demo"])
+        self.assertNotRegex(" ".join(environment), r"(?i)licen[cs]e")
+        for command_args, child_env, *_ in stub.calls:
+            if command_args[:2] != ["docker", "build"]:
+                self.assertTrue(set(names).isdisjoint(child_env))
         self.assertEqual(Path(".dockerignore").read_text(), "node_modules\n!.env*\n")
 
 
