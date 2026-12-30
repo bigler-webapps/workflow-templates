@@ -134,3 +134,6 @@ Orchestrator notes:
 - pre-existing red: fixed with this landing (`test_bounded_adapter_real_small_processes_and_sanitized_stderr`, 0.2 s limit too short for the runner).
 - Version tag: v2.25.0 (follows v2.24.0; the "v2.23.0" in Part C is outdated).
 - SLOT/GO from the Infra Expertenchat 2026-12-30, valid until 14:00 UTC, on a fully green L1.
+- Landed 2026-12-30 as 391224da7224734b524218101a018df807e790d6, tag v2.25.0 on that commit; both `ci-test/WFT-CI-70` refs deleted.
+- L2 passed 2026-12-30 in Cinevia on `develop` with shared CI `main` at 7a0e92fffa0ffdb7fae335346ce8f5263db4f851: staging health run 52703427342 green (tailnet probe); CI run 52703505594 green (security, backend, frontend, validate-inputs, image-build).
+- Not covered by a run: the Playwright 1.66.1 image of the staging health check, which only the opt-in auth smoke uses and no app switches on; T3 covers it.
