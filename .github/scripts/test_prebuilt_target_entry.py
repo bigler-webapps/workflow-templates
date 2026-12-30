@@ -467,6 +467,18 @@ class StaticTargetEntryTests(unittest.TestCase):
         entry.run_target_stream(invocation or static_invocation(self.fixture), reader, sink)
         return reader, sink
 
+    def test_image_labels_static_refusal_receipt(self):
+        fake = static_fixtures.FakeExecutor()
+        fake.image_labels[fake.image] = {"TrAefik.private": "private-value"}
+        frame = static_frame(self.fixture.manifest, self.fixture.archive)
+        _, sink = self.run_frame(frame, static_invocation(self.fixture, executor=fake))
+        receipt = sink.receipt()
+        self.assertEqual((receipt["status"], receipt["effect"], receipt["error_code"]),
+                         ("failed", "none", "compose_banned_setting"))
+        self.assertIs(receipt["recovery_required"], False)
+        self.assertNotIn(b"private", bytes(sink.data))
+        self.assertFalse(any({"up", "exec", "restart", "stop", "down"} & set(call[0]) for call in fake.calls))
+
     def test_static_frame_executes_real_static_sdk_and_reports_bound_bytes(self):
         fake = static_fixtures.FakeExecutor(preserved=((str(self.fixture.app / "Caddyfile"), "/etc/caddy/Caddyfile"),))
         invocation = static_invocation(self.fixture, executor=fake)

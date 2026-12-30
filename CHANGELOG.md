@@ -12,6 +12,10 @@ tag, not `@main`. The current stable tag is v2.25.0.
 
 ## [Unreleased]
 
+### Security
+
+- Prebuilt deploys, rollbacks and recreates reject images with Traefik or backup labels before starting any containers.
+
 ## [2.25.0] - 2026-12-30
 
 ### Changed

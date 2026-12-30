@@ -91,6 +91,16 @@ class ReleaseFixture(TargetFixture):
 
 
 class ReleaseFileTests(ReleaseFixture):
+    def test_image_labels_refuse_even_after_release_admission(self):
+        executor = ReleaseExecutor()
+        executor.configs[IMAGE]["Labels"]["Traefik.enable"] = "true"
+        executor.image_labels[IMAGE] = executor.configs[IMAGE]["Labels"]
+        with self.assertRaisesRegex(pt.PrebuiltTargetError, "^compose_banned_setting$"):
+            self.execute(executor=executor, compose_policy=self.policy())
+        self.assertEqual([cmd[-1] for cmd in stack_commands(executor)], ["pull"])
+        self.assertIsNone(executor.activated)
+
+
     def test_the_judged_bytes_are_the_ones_rendered(self):
         executor = ReleaseExecutor()
         result = self.execute(executor=executor, compose_policy=self.policy())
@@ -247,7 +257,9 @@ class ShadowAndRecordedTests(ReleaseFixture):
         self.execute(executor=plain)
         self.execute(executor=explicit, compose_policy=None)
         self.assertEqual(normalized(plain), normalized(explicit))
-        self.assertFalse(any(call[0][3] in ("pull", "image") for call in plain.calls))
+        self.assertFalse(any(call[0][3] == "pull" for call in plain.calls))
+        # The label check of every image is the only image inspection: no release file is read.
+        self.assertEqual({call[0][-2] for call in plain.calls if call[0][3] == "image"}, {"{{json .Config.Labels}}\n"})
 
     def test_a_shadow_run_leaves_the_pinned_deploy_as_it_was(self):
         pinned = ReleaseExecutor()

@@ -56,8 +56,23 @@ class RecreateTests(existing.TargetFixture):
             released_images=kwargs.pop("released_images", self.images),
             target=kwargs.pop("target", self.target), executor=executor, **kwargs)
 
+    def test_image_labels_refuse_before_recovery_and_first_up(self):
+        self.write_gate("blocked")
+        for image in (IMAGE, EXTRA, SIDECAR):
+            for key in ("TRAefik.enable", "BackUp.volume"):
+                with self.subTest(image=image, key=key):
+                    executor = RecreateExecutor()
+                    executor.image_labels[image] = {key: "private"}
+                    events = []
+                    with self.assertRaisesRegex(pt.PrebuiltTargetError, "^compose_banned_setting$"):
+                        self.recreate(executor, recovery=existing.RecoveryHookTests.Recovery(events))
+                    self.assertEqual(events, ["admit"])
+                    self.assertFalse(any({"up", "exec", "restart", "stop", "down"} & set(call[0])
+                                         for call in executor.calls))
+
     def test_images_override_activation_and_pull(self):
         executor = RecreateExecutor()
+        executor.config["services"]["web"]["labels"] = {"traefik.enable": "true", "backup.volume": "data"}
         result = self.recreate(executor)
         self.assertEqual(result.image, IMAGE)
         self.assertFalse(result.migrated)
@@ -88,7 +103,9 @@ class RecreateTests(existing.TargetFixture):
         config = json.loads(executor.activated.read_bytes())
         self.assertEqual({s: model["image"] for s, model in config["services"].items()},
                          {**self.images, "db": SIDECAR})
-        self.assertFalse(any("@sha256:" in arg for call in executor.calls for arg in call[0]))
+        self.assertCountEqual(executor.label_inspected, [IMAGE, EXTRA, SIDECAR])
+        self.assertFalse(any("@sha256:" in arg for call in executor.calls
+                             if call[0][3:5] != ("image", "inspect") for arg in call[0]))
 
     def test_invalid_image_maps_fail_before_private_inputs_or_commands(self):
         cases = [{"web": IMAGE}, {**self.images, "extra": IMAGE},

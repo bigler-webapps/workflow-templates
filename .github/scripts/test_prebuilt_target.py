@@ -59,6 +59,8 @@ class FakeExecutor:
         self.inspect_suffix = b""
         self.image_commands = {}
         self.image_inspected = []
+        self.image_labels = {}
+        self.label_inspected = []
         self.image_suffix = b""
 
     def run(self, argv, *, cwd, env, timeout, capture=False):
@@ -93,6 +95,12 @@ class FakeExecutor:
                 data = json.dumps(rows, separators=(",", ":")).encode()
             return pt._CommandResult(0, data)
         if "image" in argv and "inspect" in argv:
+            if argv[-2] == "{{json .Config.Labels}}\n":
+                self.label_inspected.append(argv[-1])
+                labels = self.image_labels.get(argv[-1])
+                if type(labels) is bytes:  # raw command output, for the framing cases
+                    return pt._CommandResult(0, labels)
+                return pt._CommandResult(0, json.dumps(labels).encode() + b"\n\n")
             self.image_inspected.append(argv[-1])
             entrypoint, cmd = self.image_commands.get(argv[-1], (["docker-entrypoint.sh"], ["serve", "--port=8000"]))
             return pt._CommandResult(0, (json.dumps(entrypoint) + "\n" + json.dumps(cmd) + "\n").encode() + self.image_suffix)
@@ -408,6 +416,35 @@ class PrebuiltTargetTests(TargetFixture):
         self.assertTrue(any('up' in call[0] for call in executor.calls))
         self.assert_retained_configuration(executor)
 
+    def test_image_labels_of_unexpected_shape_stop_before_activation(self):
+        for labels in (["traefik.enable"], "traefik.enable", {"traefik.enable": True}):
+            with self.subTest(labels=labels):
+                executor = FakeExecutor()
+                executor.image_labels[IMAGE] = labels
+                with self.assertRaisesRegex(pt.PrebuiltTargetError, "^command_metadata_invalid$"):
+                    self.execute(executor=executor)
+                self.assertIsNone(executor.activated)
+
+    def test_image_label_output_that_cannot_be_read_stops_before_activation(self):
+        for raw, code in ((b"", "command_metadata_invalid"), (b"null", "command_metadata_invalid"),
+                          (b"{}\n\n\n", "command_metadata_invalid"), (b"{}\n{}\n", "command_metadata_invalid"),
+                          (b"{\n", "command_metadata_invalid"),
+                          (b'{"traefik.enable":"a","traefik.enable":"b"}\n', "command_metadata_duplicate")):
+            with self.subTest(raw=raw):
+                executor = FakeExecutor()
+                executor.image_labels[IMAGE] = raw
+                with self.assertRaisesRegex(pt.PrebuiltTargetError, f"^{code}$"):
+                    self.execute(executor=executor)
+                self.assertIsNone(executor.activated)
+
+    def test_image_labels_leave_compose_labels_intact(self):
+        executor = FakeExecutor()
+        labels = {"traefik.enable": "true", "backup.volume": "data"}
+        executor.config["services"]["web"]["labels"] = labels
+        executor.image_labels[IMAGE] = {"com.docker.compose.project": "sample", "backup": "ok"}
+        self.execute(executor=executor)
+        self.assertEqual(json.loads(executor.activated.read_bytes())["services"]["web"]["labels"], labels)
+
     def test_success_uses_validated_digest_and_observed_services(self):
         executor = FakeExecutor()
         result = self.execute(executor=executor)
@@ -423,7 +460,7 @@ class PrebuiltTargetTests(TargetFixture):
         self.assertEqual(up[up.index("up"):],
                          ("up", "--detach", "--no-build", "--pull", "never", "--force-recreate", "--remove-orphans"))
         phases = ["inspect" if "inspect" in c else next(p for p in ("config", "pull", "up", "exec", "ps") if p in c) for c in commands]
-        self.assertEqual(phases, ["config", "config", "pull", "up", "exec", "ps", "inspect", "inspect", "inspect", "ps"])
+        self.assertEqual(phases, ["config", "config", "pull", "inspect", "inspect", "up", "exec", "ps", "inspect", "inspect", "inspect", "ps"])
         self.assertEqual(commands[-1][3:], (
             "ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=sample",
         ))
@@ -478,7 +515,7 @@ class PrebuiltTargetTests(TargetFixture):
              patch.object(builtins, "open", side_effect=guard_reader(builtin_open)), \
              patch.object(io, "open", side_effect=guard_reader(io_open)):
             self.execute(executor=executor)
-        templates = [call[0][call[0].index("--format")+1] for call in executor.calls if "inspect" in call[0]]
+        templates = [call[0][call[0].index("--format")+1] for call in executor.calls if "inspect" in call[0] and "image" not in call[0]]
         self.assertEqual(len(templates), 3)
         self.assertTrue(all("Config.Env" not in t and "if .State.Health" in t for t in templates))
         output, errors = io.StringIO(), io.StringIO()
@@ -510,7 +547,7 @@ class PrebuiltTargetTests(TargetFixture):
             executor = FakeExecutor(ps=[dict(base[0], **changes), *base[1:]])
             with self.assertRaises(pt.PrebuiltTargetError): self.execute(executor=executor)
             self.assertTrue(any("up" in call[0] for call in executor.calls))
-            self.assertFalse(any("inspect" in call[0] for call in executor.calls))
+            self.assertFalse(any("inspect" in call[0] and "image" not in call[0] for call in executor.calls))
             self.assert_retained_configuration(executor)
 
     @unittest.skipIf(os.name == "nt", "target POSIX link semantics")
@@ -559,7 +596,7 @@ class PrebuiltTargetTests(TargetFixture):
         executor = FakeExecutor(ps=json.dumps(rows).encode())
         result = self.execute(executor=executor)
         self.assertEqual((result.image,result.services), (IMAGE,("db","web","worker")))
-        self.assertEqual(sum("inspect" in call[0] for call in executor.calls), 3)
+        self.assertEqual(sum("inspect" in call[0] and "image" not in call[0] for call in executor.calls), 3)
         self.assert_retained_configuration(executor)
 
     def test_compose_ps_fields_beyond_the_ones_read_are_ignored_but_the_read_ones_stay_strict(self):
@@ -576,14 +613,14 @@ class PrebuiltTargetTests(TargetFixture):
         executor = FakeExecutor(ps=base)
         result = self.execute(executor=executor)
         self.assertEqual((result.image, result.services), (IMAGE, ("db", "web", "worker")))
-        self.assertEqual(sum("inspect" in call[0] for call in executor.calls), 3)
+        self.assertEqual(sum("inspect" in call[0] and "image" not in call[0] for call in executor.calls), 3)
         self.assert_retained_configuration(executor)
         for changes in ({"Project": "other"}, {"Project": None}, {"ID": "c"*64}, {"Health": "unhealthy"},
                         {"ExitCode": True}, {"ExitCode": 1}, {"Service": []}, {"State": "exited"}):
             executor = FakeExecutor(ps=[dict(base[0], **changes), *base[1:]])
             with self.assertRaises(pt.PrebuiltTargetError):
                 self.execute(executor=executor)
-            self.assertFalse(any("inspect" in call[0] for call in executor.calls))
+            self.assertFalse(any("inspect" in call[0] and "image" not in call[0] for call in executor.calls))
         # A duplicated key of any name is still refused by the strict JSON reader.
         duplicate = (b'{"ID":"' + b"a"*64 + b'","ID":"' + b"a"*64 + b'","Project":"sample","Service":"web","State":"running"}\n')
         with self.assertRaises(pt.PrebuiltTargetError):
@@ -596,7 +633,7 @@ class PrebuiltTargetTests(TargetFixture):
         executor.inspect_suffix = b"\n"
         result = self.execute(executor=executor)
         self.assertEqual((result.image, result.services), (IMAGE, ("db", "web", "worker")))
-        self.assertEqual(sum("inspect" in call[0] for call in executor.calls), 3)
+        self.assertEqual(sum("inspect" in call[0] and "image" not in call[0] for call in executor.calls), 3)
         self.assert_retained_configuration(executor)
         for suffix in (b"\n\n", b"\n\n\n"):
             executor = FakeExecutor()
@@ -622,7 +659,7 @@ class PrebuiltTargetTests(TargetFixture):
             else:
                 with self.assertRaisesRegex(pt.PrebuiltTargetError, "container_unhealthy"):
                     self.execute(executor=executor)
-            self.assertTrue(any("inspect" in call[0] for call in executor.calls))
+            self.assertTrue(any("inspect" in call[0] and "image" not in call[0] for call in executor.calls))
             self.assert_retained_configuration(executor)
 
     def test_override_is_real_private_yaml_with_build_reset_then_removed(self):
@@ -648,7 +685,7 @@ class PrebuiltTargetTests(TargetFixture):
         previous = self.assert_retained_configuration(first)
 
         def while_deploying(argv):
-            if "up" in argv or "inspect" in argv:
+            if "up" in argv or ("inspect" in argv and "image" not in argv):
                 self.assert_retained_configuration(first)
                 self.assertNotEqual(second.activated, previous)
                 self.assert_retained_configuration(second)
@@ -1000,9 +1037,10 @@ class PrebuiltTargetTests(TargetFixture):
 
     def test_failure_at_each_command_retains_only_potentially_activated_configurations(self):
         predicates = [
-            lambda a: "config" in a, lambda a: "pull" in a,
+            # Failures before the first up come first: later ones keep their configuration in the shared folder.
+            lambda a: "config" in a, lambda a: "pull" in a, lambda a: "image" in a,
             lambda a: "up" in a, lambda a: "exec" in a,
-            lambda a: "ps" in a, lambda a: "inspect" in a,
+            lambda a: "ps" in a, lambda a: "inspect" in a and "image" not in a,
         ]
         for predicate in predicates:
             executor = FakeExecutor(fail_at=predicate)
@@ -1126,7 +1164,8 @@ class StartupGateTests(TargetFixture):
         deployed = self.deployed(executor)["services"]
         self.assertEqual(deployed["worker"], self.RESTARTING["services"]["worker"])
         self.assertEqual(deployed["db"], self.RESTARTING["services"]["db"])
-        self.assertEqual(executor.image_inspected, [IMAGE])  # only the gated service's image is inspected
+        self.assertEqual(executor.image_inspected, [IMAGE])  # command inspection stays gate-specific
+        self.assertCountEqual(executor.label_inspected, [IMAGE, SIDECAR])
 
     def test_an_entrypoint_override_in_the_configuration_clears_the_image_command_and_is_kept(self):
         config = {"services": {"web": {"image": IMAGE, "restart": "always", "entrypoint": ["/app/run"]},

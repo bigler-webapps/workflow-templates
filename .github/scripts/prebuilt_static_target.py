@@ -483,6 +483,7 @@ def execute_static_deployment(
                 if healthcheck.get('disable') is not True and healthcheck.get('test') != ['NONE']:
                     health_required.add(name)
         run(command + ("pull",))
+        target_exec._check_image_labels(services, run, StaticTargetError)
         if _now(clock) >= end:
             _fail("deadline_exceeded")
         activated = True

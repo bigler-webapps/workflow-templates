@@ -60,9 +60,12 @@ class Executor:
         self.up_ps = up_ps
         self.calls = []
         self.activated = None
+        self.image_labels = {}
 
     def run(self, argv, *, cwd, env, timeout, capture=False):
         self.calls.append(argv)
+        if argv[3:5] == ("image", "inspect"):
+            return pt._CommandResult(0, json.dumps(self.image_labels.get(argv[-1])).encode() + b"\n")
         joined = " ".join(argv)
         if "up" in argv:
             self.activated = Path(argv[argv.index("--file") + 1])
@@ -107,6 +110,17 @@ class MultiImageFixture(TargetFixture):
 
 
 class MultiImageDeploymentTests(MultiImageFixture):
+    def test_image_labels_refuse_before_activation(self):
+        for image in (IMAGE, JAVA_IMAGE, SIDECAR, ALPINE):
+            for key in ("TraeFik.enable", "BACKup.volume"):
+                with self.subTest(image=image, key=key):
+                    executor = Executor()
+                    executor.image_labels[image] = {key: "private"}
+                    self.assertEqual(self.failure(executor=executor), "compose_banned_setting")
+                    self.assertFalse(any({"up", "exec", "restart", "stop", "down"} & set(cmd)
+                                         for cmd in executor.calls))
+
+
     def test_both_images_are_pinned_by_digest_and_the_one_shot_helper_passes(self):
         executor = Executor()
         result = self.execute(executor=executor)

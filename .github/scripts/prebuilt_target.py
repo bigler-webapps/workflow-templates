@@ -545,6 +545,25 @@ def _argv_list(value: object, *, rendered: bool = False) -> list[str]:
     return [item.replace("$$", "$") for item in value] if rendered else list(value)
 
 
+def _check_image_labels(services: dict, run, error: type) -> None:
+    """Check each rendered digest before activation, including services without a restart gate."""
+    for reference in dict.fromkeys(service["image"] for service in services.values()):
+        raw = run(_DOCKER + ("image", "inspect", "--format", "{{json .Config.Labels}}\n", reference),
+                  capture=True)
+        # Docker Engine 29 adds one newline after the template's own.
+        if raw.endswith(b"\n\n"):
+            raw = raw[:-1]
+        if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+            raise error("command_metadata_invalid")
+        labels = _safe_json(raw)
+        if labels is None:
+            continue
+        if type(labels) is not dict or any(type(value) is not str for value in labels.values()):
+            raise error("command_metadata_invalid")
+        if any(key.lower().startswith(("traefik.", "backup.")) for key in labels):
+            raise error("compose_banned_setting")
+
+
 def _gated_configuration(config: dict, project: str, image_command) -> dict:
     """Return the canonical configuration with every automatically restarting service behind the startup gate.
 
@@ -1258,6 +1277,7 @@ def execute_image_deployment(
         recovery_admitted = _require_gate_state(
             target.project_name, recovery if target.environment == "staging" else None)
         run(command_prefix + ("pull",))
+        _check_image_labels(config["services"], run, PrebuiltTargetError)
 
         def image_command(reference: str) -> tuple[list[str], list[str]]:
             raw_command = run(_DOCKER + ("image", "inspect", "--format", _IMAGE_COMMAND_TEMPLATE, reference), capture=True)
@@ -1551,6 +1571,7 @@ def execute_image_recreate(
         recovery_admitted = _require_gate_state(
             target.project_name, recovery if target.environment == "staging" else None)
         run(command_prefix + ("pull",))
+        _check_image_labels(config["services"], run, PrebuiltTargetError)
 
         def image_command(reference: str) -> tuple[list[str], list[str]]:
             raw_command = run(_DOCKER + ("image", "inspect", "--format", _IMAGE_COMMAND_TEMPLATE, reference), capture=True)

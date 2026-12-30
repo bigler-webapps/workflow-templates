@@ -203,7 +203,7 @@ def _read_frame(stream: BinaryIO, inv: Invocation, previous: float,
 
 
 _SDK_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
-# The SDK raises these before it pulls the app stack or touches a container.
+# The SDK raises these before touching containers. Image labels are checked after the stack pull.
 COMPOSE_REFUSAL_CODES = frozenset({
     "compose_approval_required", "compose_banned_setting", "compose_release_invalid", "compose_judge_failed",
     "compose_report_failed",
@@ -372,8 +372,9 @@ def run_target_stream(invocation: Invocation, source: BinaryIO, sink: BinaryIO) 
         receipt = _error_receipt(inv, code, "none" if code in COMPOSE_REFUSAL_CODES else "unknown")
     except static_target.StaticTargetError as exc:
         recovery_required = type(getattr(exc, "retained_asset_directory", None)) is str
-        receipt = _error_receipt(inv, _safe_sdk_code(exc), "unknown",
-                                 recovery_required=recovery_required)
+        code = _safe_sdk_code(exc)
+        effect = "none" if code == "compose_banned_setting" and not recovery_required else "unknown"
+        receipt = _error_receipt(inv, code, effect, recovery_required=recovery_required)
     except BaseException:
         receipt = _error_receipt(inv, "deployment_failed", "unknown")
     payload = _encode_receipt(receipt)

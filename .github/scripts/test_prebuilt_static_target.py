@@ -47,6 +47,8 @@ class FakeExecutor:
         self.images = {service: image, **(sidecar_images or {})}
         self.container_services = {f'{index + 10:064x}': name for index, name in enumerate(sorted(self.images))}
         self.commands_after_up = False
+        self.image_labels = {}
+        self.compose_labels = {}
         self.profiles = []
         self.interpolation_inputs = []
 
@@ -66,6 +68,8 @@ class FakeExecutor:
             self.commands_after_up = True
         if self.fail_at and self.fail_at in joined:
             return prebuilt_target._CommandResult(17, b"synthetic private error")
+        if args[:2] == ("image", "inspect"):
+            return prebuilt_target._CommandResult(0, json.dumps(self.image_labels.get(args[-1])).encode() + b"\n")
         if args[-3:] == ("config", "--format", "json"):
             self.configuration_files = ",".join(str(Path(cwd) / args[index + 1])
                                                 for index, arg in enumerate(args) if arg == "--file")
@@ -99,6 +103,8 @@ class FakeExecutor:
                     service['build'] = {'context': '.'}
             if self.wrong_mount:
                 services[self.service]['volumes'][0]['source'] = '/wrong/assets'
+            if self.compose_labels:
+                services[self.service]["labels"] = self.compose_labels
             rendered = {"services": services}
             return prebuilt_target._CommandResult(0, json.dumps(rendered).encode())
         if args[-4:] == ("ps", "--all", "--format", "json"):
@@ -159,7 +165,7 @@ class StaticTargetTests(unittest.TestCase):
         class InspectVariant(FakeExecutor):
             def run(self, argv, **kwargs):
                 result = super().run(argv, **kwargs)
-                if 'inspect' not in argv:
+                if 'inspect' not in argv or 'image' in argv:
                     return result
                 lines = result.stdout.decode().rstrip(chr(10)).splitlines()
                 if variant == 'one_newline':
@@ -383,7 +389,7 @@ class StaticTargetTests(unittest.TestCase):
                     data = json.loads(result.stdout)
                     data['services']['web']['healthcheck'] = {'test': ['CMD', 'fixed-healthcheck']}
                     return prebuilt_target._CommandResult(0, json.dumps(data).encode())
-                if 'inspect' in argv:
+                if 'inspect' in argv and 'image' not in argv:
                     values = [IMAGE, 'running', False, None, 'static-site', 'web']
                     return prebuilt_target._CommandResult(0, '\n'.join(json.dumps(x) for x in values).encode())
                 return result
@@ -534,15 +540,31 @@ class StaticTargetTests(unittest.TestCase):
             image = f'registry.example:{port}/runtime@sha256:' + 'e' * 64
             static_target._validate_spec(replace(self.spec, static_image=image), IDENTITY, self.selection)
 
+    def test_image_labels_refuse_before_static_activation(self):
+        sidecar = "docker.io/library/redis@sha256:" + "e" * 64
+        spec = replace(self.spec, sidecar_images=(("cache", sidecar),))
+        for image in (IMAGE, sidecar):
+            for key in ("Traefik.enable", "BAckUp.volume"):
+                with self.subTest(image=image, key=key):
+                    fake = FakeExecutor(sidecar_images={"cache": sidecar})
+                    fake.image_labels[image] = {key: "private"}
+                    with self.assertRaises(static_target.StaticTargetError) as caught:
+                        static_target.execute_static_deployment(self.manifest, expected_identity=IDENTITY,
+                            selected_artifact=self.selection, bundle=self.archive, target=spec, executor=fake)
+                    self.assertEqual(caught.exception.code, "compose_banned_setting")
+                    self.assertFalse(any({"up", "exec", "restart", "stop", "down"} & set(call[0])
+                                         for call in fake.calls))
+
     def test_sidecar_override_and_each_observed_digest_are_required(self):
         sidecar = 'docker.io/library/redis@sha256:' + 'e' * 64
         spec = replace(self.spec, sidecar_images=(('cache', sidecar),))
         fake = FakeExecutor(sidecar_images={'cache': sidecar})
+        fake.compose_labels = {"traefik.enable": "true", "backup.volume": "data"}
         result = static_target.execute_static_deployment(self.manifest, expected_identity=IDENTITY,
             selected_artifact=self.selection, bundle=self.archive, target=spec, executor=fake)
         self.assertEqual(result.services, ('cache', 'web'))
         self.assertIn(sidecar, fake.override_text)
-        inspections = [call[0] for call in fake.calls if 'inspect' in call[0]]
+        inspections = [call[0] for call in fake.calls if 'inspect' in call[0] and 'image' not in call[0]]
         self.assertEqual(len(inspections), 2)
         wrong = FakeExecutor(sidecar_images={'cache': 'docker.io/library/redis@sha256:' + 'f' * 64})
         with self.assertRaises(static_target.StaticTargetError) as caught:
