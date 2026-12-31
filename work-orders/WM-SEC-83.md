@@ -68,3 +68,11 @@ WO-Format: 2
 Gate #1 approved by the operator 2026-12-31 (recorded in `webapp-management` WM-SEC-83, webapp-management@0f517bb7).
 
 ## Completion
+
+Done 2026-12-31. Landed as 72b0add, released as tag v2.26.0 (408ca72). Applied on the runner host at webapp-management 1a4fed32; L1 (run 52925906882) and L2 passed. Tests: runner roles 279/279, release actions 74/74.
+
+Review: 40 raised, 25 accepted, worst accepted: defect; second round for six or more accepted defects.
+
+Full record, runs and lessons: `webapp-management/work-orders/WM-SEC-83.md` (721931b1). Still open there, not here: the switch of the apps with the weekly round and L3.
+
+Part B: accurate
