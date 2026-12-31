@@ -106,7 +106,7 @@
   vars:
     _slot_account: "gh-runner-slot{{ item }}"
     _slot_uid: "{{ ansible_facts.getent_passwd[_slot_account][1] }}"
-  loop: "{{ range(1, 6) | list }}"
+  loop: "{{ range(1, 7) | list }}"
   when:
     - not ansible_check_mode
     - _github_runner_slot_state.stat.exists

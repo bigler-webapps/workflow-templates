@@ -227,6 +227,13 @@ routing policy. With isolation or a release slot enabled the role checks these e
 | 3 and 4 | `self-hosted`, `netcup-ci`, `netcup`, `netcup-heavy` |
 | 5 | `self-hosted`, `netcup-deploy` |
 
+Production builds have their own label, `netcup-production`, in one of two layouts. With
+`github_runner_production_slot: 6` (six isolated slots) slot 6 carries it and nothing else, and root resets
+that slot's account before every registration. With `github_runner_production_slot: 0` slot 5 carries it next
+to `netcup-deploy`, and slot 6 is retired (`github_runner_retired_slots: [6]`, five slots). Any other placement
+is refused, and the issuer policy has to name the same layout. A switch restarts slot 5 so that it registers
+with its new labels; apps keep their `runs-on` labels.
+
 In isolation mode each slot reads a mode `0600` key file behind a root-owned directory accessible only
 to its group. CI slots receive the CI key and the release slot receives the release key. The client
 selects the caller and key path using the slot number in the validated runner name.

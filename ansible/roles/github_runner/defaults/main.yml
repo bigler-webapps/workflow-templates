@@ -73,6 +73,11 @@ github_runner_slot_tree_revision: 2
 # The five-slot issuer layout uses slot 5 for releases. Keep this and the
 # separate caller configured when rolling back execution isolation.
 github_runner_release_slot: 0
+# 6 serves production builds on their own slot; 0 with a release slot puts `netcup-production` on the release slot
+# next to `netcup-deploy` (the issuer policy must name the same layout).
+github_runner_production_slot: 0
+github_runner_production_issuer_caller: ""
+github_runner_production_issuer_key: ""
 github_runner_release_issuer_caller: ""
 # Supplied via sync-secrets with the same format as github_runner_issuer_key.
 github_runner_release_issuer_key: ""

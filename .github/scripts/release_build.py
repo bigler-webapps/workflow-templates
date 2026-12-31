@@ -124,7 +124,7 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
         raise ReleaseBuildError("command_mode_invalid")
     process = None
     reader = None
-    # The push output is read only to class a failure: in memory, as a bounded tail, never returned.
+    # Keep only a bounded tail for failure classification and the final push receipt.
     push = not capture and argv[:2] == ["docker", "push"]
     tail = bytearray()
     try:
@@ -172,7 +172,6 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
             process.wait(timeout=timeout)
         if reader:
             reader.join(timeout=1)
-            # A push is judged by its exit code alone: its reader never fails it.
             if capture and (reader.is_alive() or read_failed.is_set()):
                 raise ReleaseBuildError("command_failed", detail="reader_failed")
         if overflow.is_set():
@@ -180,6 +179,12 @@ def _run(argv: list[str], *, env: dict[str, str], timeout: float = TIMEOUT_SECON
         if process.returncode:
             detail = _push_detail(bytes(tail)) if push and not read_failed.is_set() else None
             raise ReleaseBuildError("command_failed", detail=detail or _exit_detail(process.returncode))
+        if push and not reader.is_alive() and not read_failed.is_set():
+            tag = argv[2].rsplit(":", 1)[1].encode("ascii")
+            # One receipt line for the pushed tag; a later warning on stderr may follow it.
+            receipts = re.findall(rb"(?m)^" + re.escape(tag) +
+                                  rb": digest: (sha256:[0-9a-f]{64}) size: [0-9]+\r?$", tail)
+            return receipts[0] if len(receipts) == 1 else b""
         return collected[0] if collected else b""
     except subprocess.TimeoutExpired:
         raise ReleaseBuildError("command_failed", detail="timeout") from None
@@ -399,7 +404,13 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
             build_env["HRAM_ENGINE_READ_TOKEN"] = env["HRAM_ENGINE_READ_TOKEN"]
         run(build, env=build_env, capture=False)
         stage = "docker_push"
-        run(["docker", "push", tag_ref], env=docker_env, timeout=600, capture=False)
+        def push(ref):
+            digest = run(["docker", "push", ref], env=docker_env, timeout=600, capture=False)
+            if not re.fullmatch(rb"sha256:[0-9a-f]{64}", digest):
+                raise ReleaseBuildError("push_receipt_invalid")
+            return digest.decode("ascii")
+
+        receipts = {tag_ref: push(tag_ref)}
         # Further images of the same release: same tag and source commit, no engine token and no Vite build values.
         for item in additional:
             stage = "build_control"
@@ -412,7 +423,7 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
                  "--label", f"org.opencontainers.image.revision={identity.sha}",
                  "-t", extra_ref, "-f", str(extra_control), item["context"]], env=docker_env, capture=False)
             stage = "docker_push"
-            run(["docker", "push", extra_ref], env=docker_env, timeout=600, capture=False)
+            receipts[extra_ref] = push(extra_ref)
 
         def resolve(repository: str, pushed_tag: str):
             nonlocal stage, detail_seen
@@ -432,7 +443,10 @@ def produce(env: dict[str, str], *, output_dir: Path, run=_run) -> tuple[str, by
             except (UnicodeError, json.JSONDecodeError):
                 digest = None
             stage = "manifest"
-            return {"repository": repository, "tag": pushed_tag, "digest": digest}
+            own_digest = receipts[f"{repository}:{pushed_tag}"]
+            if digest != own_digest:
+                raise ReleaseBuildError("registry_digest_mismatch")
+            return {"repository": repository, "tag": pushed_tag, "digest": own_digest}
 
         stage = "manifest"
         manifest = produce_image_manifest(identity, expected_namespace=namespace, pushed_tag=tag, resolve_pushed_image=resolve,

@@ -195,14 +195,17 @@ def test_release_layout_requires_exact_slot_labels_and_rejects_extras(isolation)
         return all(evaluate(expression, **inputs, item=slot)
                    for slot in render(task["loop"], **inputs) for expression in task["ansible.builtin.assert"]["that"])
 
-    assert accepts({}) and accepts(expected)
+    # Without a production slot the release slot takes the production label as well.
+    merged = expected | {5: "netcup-deploy,netcup-production"}
+    assert accepts({}) and accepts(merged)
+    assert not accepts(expected)
     values = values | {"github_runner_labels": "self-hosted,netcup"}
-    assert not accepts({}) and not accepts(expected)
+    assert not accepts({}) and not accepts(merged)
     values = values | {"github_runner_labels": "self-hosted"}
-    assert not accepts(expected | {5: "netcup-deploy,netcup"})
-    assert not accepts(expected | {5: "netcup-deploy,self-hosted"})
-    assert not accepts(expected | {1: expected[1] + ",netcup-deploy"})
-    assert not accepts(expected | {3: "netcup-ci,netcup;unsafe,netcup-heavy"})
+    assert not accepts(merged | {5: merged[5] + ",netcup"})
+    assert not accepts(merged | {5: merged[5] + ",self-hosted"})
+    assert not accepts(merged | {1: merged[1] + ",netcup-deploy"})
+    assert not accepts(merged | {3: "netcup-ci,netcup;unsafe,netcup-heavy"})
 
 
 @pytest.mark.parametrize("isolation", [True, False])
@@ -587,17 +590,17 @@ def test_each_slot_gets_a_disjoint_port_range_below_the_host_ephemeral_range(tmp
         return subprocess.run(["sh", str(script), "--host=unix:///x.sock"], env=env, capture_output=True, text=True)
 
     ranges = []
-    for slot in range(1, 6):
+    for slot in range(1, 7):
         result = run(f"gh-runner-slot{slot}")
         assert result.returncode == 0 and result.stdout.splitlines() == ["--host=unix:///x.sock"]
         first, last = map(int, range_file.read_text(encoding="utf-8").split())
-        assert last - first == 3999
+        assert last - first == (2767 if slot == 6 else 3999)
         ranges.append((first, last))
     assert ranges[0] == (10000, 13999) and ranges[4] == (26000, 29999)
     assert all(a[1] < b[0] for a, b in zip(ranges, ranges[1:]))
     assert ranges[0][0] > 9999 and ranges[-1][1] < 32768  # the host's own ephemeral range starts at 32768
 
-    for user in ("root", "gh-runner", "gh-runner-slot0", "gh-runner-slot6", "gh-runner-slot10", "gh-runner-slot1x", ""):
+    for user in ("root", "gh-runner", "gh-runner-slot0", "gh-runner-slot7", "gh-runner-slot10", "gh-runner-slot1x", ""):
         result = run(user)
         assert result.returncode != 0 and result.stdout == "", user
         assert range_file.read_text(encoding="utf-8") == "unchanged\n", user

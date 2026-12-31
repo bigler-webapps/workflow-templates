@@ -1,0 +1,74 @@
+---
+- name: Detect the at deny file before editing it
+  become: true
+  ansible.builtin.stat:
+    path: /etc/at.deny
+  register: _production_at_deny
+
+- name: Deny scheduling by the production user
+  become: true
+  ansible.builtin.lineinfile:
+    path: "/etc/{{ item }}.deny"
+    line: gh-runner-slot6
+    create: true
+    mode: "{{ '0644' if item == 'cron' else omit }}"
+  loop: [cron, at]
+  # Without either at list only root may use at. Preserve that restriction.
+  when: item == 'cron' or _production_at_deny.stat.exists
+
+- name: Find explicit scheduler allow lists
+  become: true
+  ansible.builtin.stat:
+    path: "/etc/{{ item }}.allow"
+  loop: [cron, at]
+  register: _production_allow
+
+- name: Exclude production from explicit allow lists
+  become: true
+  ansible.builtin.lineinfile:
+    path: "{{ item.stat.path }}"
+    regexp: '^\s*gh-runner-slot6\s*$'
+    state: absent
+  loop: "{{ _production_allow.results }}"
+  when: item.stat.exists
+
+- name: Protect the production signer directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/gh-runner-issuer/credentials
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install the production signer for root only
+  become: true
+  ansible.builtin.copy:
+    content: "{{ github_runner_production_issuer_key }}\n"
+    dest: /etc/gh-runner-issuer/credentials/production-caller.key
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Install the production reset
+  become: true
+  ansible.builtin.copy:
+    src: reset-production.py
+    dest: /usr/local/sbin/gh-runner-reset-production
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Override only the production instance
+  become: true
+  ansible.builtin.template:
+    src: gh-runner@.service.j2
+    dest: /etc/systemd/system/gh-runner@6.service
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    _production_instance: true
+  notify: systemd daemon-reload
+  register: _production_unit

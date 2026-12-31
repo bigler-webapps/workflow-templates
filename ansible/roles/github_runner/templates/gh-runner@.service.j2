@@ -30,6 +30,9 @@ NoNewPrivileges=true
 # every such file unreadable (hram backend tests, WM-SEC-58). The slot stays private through its slot
 # directory (mode 1770, root:gh-runner-slotN, no access for others) and its own UID, not through this mask.
 UMask=0022
+{% if _production_instance | default(false) %}
+ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/gh-runner-reset-production gh-runner-slot%i
+{% endif %}
 ExecStartPre=/bin/bash -c 'exec /usr/bin/timeout 30 /usr/bin/docker info >/dev/null'
 {% else %}
 User={{ github_runner_user }}
@@ -45,9 +48,15 @@ PrivateTmp=true
 
 # ExecStartPre: obtain a one-time JIT token and write it to a temp file.
 # Runner name encodes host + slot for easy identification in the GitHub UI.
+{% if _production_instance | default(false) %}
+ExecStartPre=+/bin/bash -ec 'cd /; umask 077; /opt/gh-runner/bin/jit-config.sh "$(hostname -s)-slot6" > /run/gh-runner-production/jit; chown gh-runner-slot6 /run/gh-runner-production/jit'
+ExecStartPre=/bin/bash -ec 'umask 077; cat /run/gh-runner-production/jit > /tmp/gh-runner-6.jitconfig'
+ExecStartPre=+/bin/rm /run/gh-runner-production/jit
+{% else %}
 ExecStartPre=/bin/bash -c \
   'umask 0177 && {{ github_runner_base_dir }}/bin/jit-config.sh "$(hostname -s)-slot%i" \
    > /tmp/gh-runner-%i.jitconfig'
+{% endif %}
 
 # ExecStart: launch the runner, reading the JIT token from the temp file.
 {% if github_runner_slot_isolation | default(false) %}

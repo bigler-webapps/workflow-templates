@@ -31,6 +31,8 @@ Accepted review findings that a WO deliberately did not fix (`orchestrate-codex`
 | 2026-12-24 | WFT-CI-68 | .github/actions/register-kuma-monitors/action.yml | Text still names removed actions, here and in tailnet-connect/action.yml, scripts/kuma_sync.py and the helper's docstring. | nit |
 | 2026-12-29 | WM-INF-291 | .github/scripts/prebuilt_release_compose.py | The version proof for a new foreign digest does not recognise short pre-release markers (`-a1`, `-b1`, `-m1`, `-ea.1`, `-next`) of the same numeric version and admits such a digest without an approval. | defect |
 | 2026-12-30 | WFT-CI-70 | .github/scripts/test_publish_backend_image.py | The guard against a direct publish in app-ci.yml looks for three literal strings; `docker image push`, `docker buildx build --push` or doubled blanks pass it. The strings are older than this order. | nit |
+| 2026-12-31 | WM-SEC-83 | ansible/roles/github_runner/files/reset-production.py | A FUSE mount of another account in a shared temporary directory (without `allow_root`) makes root's `stat` fail, so the production slot stays offline while that mount exists. | defect |
+| 2026-12-31 | WM-SEC-83 | ansible/roles/github_runner/files/reset-production.py | The kernel persistent keyring of the slot's uid is not cleared; a job can leave data there for the next one, nothing executes it. | nit |
 
 ## Resolved
 

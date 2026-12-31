@@ -67,6 +67,8 @@ class CommandStub:
             raise release_build.ReleaseBuildError("command_failed")
         if argv[:2] == ["git", "rev-parse"]:
             return (SHA + "\n").encode("ascii")
+        if argv[:2] == ["docker", "push"]:
+            return getattr(self, "receipt", "sha256:" + "a" * 64).encode()
         if argv[:4] == ["docker", "buildx", "imagetools", "inspect"]:
             return json.dumps(dict({"name": argv[4]}, **self.inspect)).encode("ascii")
         return b""
@@ -95,6 +97,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
                 out = Path(tmp) / "out"
                 out.write_text("", encoding="utf-8")
                 result = subprocess.run([bash, "-c", snippet], env={
+                    **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}),
                     "GITHUB_REPOSITORY": repo, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(out),
                     "PATH": os.environ.get("PATH", ""),
                 }, capture_output=True, check=False)
@@ -193,6 +196,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
                 out = Path(tmp) / 'out'
                 out.write_text('', encoding='utf-8')
                 result = subprocess.run([bash, '-c', snippet], env={'GITHUB_REF': ref, 'GITHUB_OUTPUT': str(out),
+                    **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}),
                                         'PATH': os.environ.get('PATH', '')}, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(out.read_text(encoding='utf-8'), 'days=' + days + '\n')
@@ -211,6 +215,7 @@ class ReleaseBuildActionTests(unittest.TestCase):
     def test_pushed_tag_is_resolved_and_observed_digest_reaches_canonical_manifest(self):
         expected_digest = "sha256:" + "b" * 64
         stub = CommandStub(inspect={"digest": expected_digest})
+        stub.receipt = expected_digest
         parent = Path(tempfile.mkdtemp())
         output = parent / "release-output"
         image, raw = release_build.produce(context(), output_dir=output, run=stub)
@@ -412,6 +417,7 @@ args=sys.argv[1:]
 with open(RECORD_PATH,"a") as handle: handle.write(json.dumps([Path(sys.argv[0]).name,args])+"\\n")
 if Path(sys.argv[0]).name=="git":
     if args[0]=="rev-parse": print(SOURCE_SHA)
+elif args[0]=="push": print(args[1].split(":")[-1]+": digest: sha256:"+"d"*64+" size: 123")
 elif args[:3]==["buildx","imagetools","inspect"]: print(json.dumps({"name":args[3],"digest":"sha256:"+"d"*64}))
 '''
             fake = fake.replace("RECORD_PATH", repr(str(records))).replace("SOURCE_SHA", repr(SHA))
@@ -836,6 +842,22 @@ class PushFailureClassTests(unittest.TestCase):
     def run_child(self, program, *, argv=("docker", "push", IMAGE_NS + ":tag"), timeout=30, **kwargs):
         return run_with_child(program, list(argv), env=dict(os.environ), timeout=timeout, capture=False, **kwargs)
 
+    def test_only_one_receipt_line_of_the_pushed_tag_is_accepted(self):
+        digest = "sha256:" + "a" * 64
+        line = f"tag: digest: {digest} size: 123\n"
+        cases = {
+            line: digest,
+            "layer: Pushed\n" + line + "WARNING: printed late\n": digest,
+            "": "",
+            line.replace("tag:", "other:"): "",
+            line.replace(" size: 123", ""): "",
+            line.replace("a" * 64, "a" * 63): "",
+            line + line: "",
+        }
+        for output, expected in cases.items():
+            with self.subTest(output=output):
+                self.assertEqual(self.run_child(f"import sys; sys.stdout.write({output!r})"), expected.encode())
+
     def failed_detail(self, output, *, stream="stderr", **kwargs):
         # Not assertRaises: it drops the traceback, whose frames are checked here.
         try:
@@ -987,7 +1009,8 @@ class PushFailureClassTests(unittest.TestCase):
                 return stub(argv, **kwargs)
             code = int(argv[2].rsplit(":", 1)[0] == namespaces.get(failing))
             program = (f"import sys; print({PUSH_MARKER!r}, flush=True); "
-                       f"sys.stderr.write('denied: {PUSH_MARKER}\\n'); sys.exit({code})")
+                       f"sys.stderr.write('denied: {PUSH_MARKER}\\n'); sys.stderr.flush(); "
+                       f"sys.exit({code}) if {code} else print('{argv[2].rsplit(':', 1)[1]}: digest: sha256:'+'a'*64+' size: 123')")
             return run_with_child(program, argv, **dict(kwargs, env=child_env))
 
         def produce(env, *, output_dir):

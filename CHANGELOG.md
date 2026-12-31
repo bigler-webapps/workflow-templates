@@ -14,6 +14,11 @@ tag, not `@main`. The current stable tag is v2.25.0.
 
 ### Security
 
+- Reserve isolated slot 6 for production builds and reset its account before every registration.
+  Keep its issuer key root-only and restart rootless Docker with an empty store after each reset.
+  Require the registry digest to match each release image's own push receipt.
+  With `github_runner_production_slot: 0` the release slot now carries `netcup-production` next to
+  `netcup-deploy` and has to be listed with both labels.
 - Prebuilt deploys, rollbacks and recreates reject images with Traefik or backup labels before starting any containers.
 
 ## [2.25.0] - 2026-12-30

@@ -53,7 +53,7 @@ def configure(slots):
     import grp
     import pwd
 
-    if any(slot not in "12345" or len(slot) != 1 for slot in slots):
+    if any(slot not in "123456" or len(slot) != 1 for slot in slots):
         raise ValueError("Unsupported runner slot")
     primary_uids = [entry.pw_uid for entry in pwd.getpwall()]
     primary_gids = [entry.gr_gid for entry in grp.getgrall()]

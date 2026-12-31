@@ -169,6 +169,7 @@
 
 - name: Enable the Docker user service for each slot
   ansible.builtin.include_tasks: slot-docker.yml
+  when: item != github_runner_production_slot
   loop: "{{ _github_runner_active_slots }}"
   vars:
     _slot_account: "gh-runner-slot{{ item }}"

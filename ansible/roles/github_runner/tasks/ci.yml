@@ -75,6 +75,18 @@
       through github_runner_slots to comma-separated labels containing only
       letters, digits, underscores, periods, and hyphens.
 
+- name: Reserve the production label for the production slot
+  ansible.builtin.assert:
+    that:
+      - "'netcup-production' not in (github_runner_labels | lower | split(',') | map('trim') | list)"
+      - >-
+        'netcup-production' not in (github_runner_slot_extra_labels | dict2items
+        | rejectattr('key', 'equalto', github_runner_production_slot or github_runner_release_slot)
+        | map(attribute='value') | join(',') | lower | split(',') | map('trim') | list)
+    fail_msg: >-
+      Only the production slot may carry the netcup-production label, or the release slot while no production
+      slot exists.
+
 - name: Assert the issuer-mode switch is complete and acknowledged
   # The switch removes the App key from this host and makes every slot depend on the issuer, so it must
   # be a deliberate, fully specified step (see defaults/main.yml).
@@ -100,7 +112,7 @@
 
 - name: Validate CI slot isolation and release routing
   ansible.builtin.include_tasks: slot-policy.yml
-  when: github_runner_slot_isolation or github_runner_release_slot != 0
+  when: github_runner_slot_isolation or github_runner_release_slot != 0 or github_runner_production_slot != 0
 
 - name: Check the rootless Docker prerequisites while the old layout is still in place
   ansible.builtin.include_tasks: slot-prereq.yml
@@ -524,7 +536,7 @@
     group: "{{ 'gh-runner-slot' ~ item if item else github_runner_user }}"
     mode: "0600"
   no_log: true
-  loop: "{{ [] if (ansible_check_mode and github_runner_slot_isolation) else (_github_runner_active_slots if github_runner_slot_isolation else [0]) }}"
+  loop: "{{ [] if (ansible_check_mode and github_runner_slot_isolation) else (_github_runner_active_slots | reject('equalto', 6) | list if github_runner_slot_isolation else [0]) }}"
   when: github_runner_jit_broker == 'issuer'
 
 - name: Deploy issuer client
@@ -602,6 +614,10 @@
     mode: "0644"
   register: _github_runner_unit
   notify: systemd daemon-reload
+
+- name: Install the production instance before enabling runners
+  ansible.builtin.include_tasks: slot-production.yml
+  when: github_runner_production_slot == 6 and not ansible_check_mode
 
 - name: Flush handlers so daemon-reload runs before service management
   ansible.builtin.meta: flush_handlers

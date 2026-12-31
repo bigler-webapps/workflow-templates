@@ -27,6 +27,10 @@ class PerImageStub(CommandStub):
     """Registry inspect answers with the digest of the namespace asked for."""
 
     def __call__(self, argv, *, env, timeout=release_build.TIMEOUT_SECONDS, capture=True, input_bytes=None):
+        if argv[:2] == ["docker", "push"]:
+            self.calls.append((list(argv), dict(env), timeout, capture, input_bytes))
+            namespace = argv[2].rsplit(":", 1)[0]
+            return getattr(self, "receipts", DIGESTS)[namespace].encode()
         if argv[:4] == ["docker", "buildx", "imagetools", "inspect"]:
             self.calls.append((list(argv), dict(env), timeout, capture, input_bytes))
             namespace = argv[4].rsplit(":", 1)[0]
@@ -55,6 +59,21 @@ class MultiImageProducerTests(unittest.TestCase):
         output = self.parent / "release-output"
         image, raw = release_build.produce(env, output_dir=output, run=stub)
         return stub, image, raw, output
+
+    def test_refuse_missing_receipt_or_retagging_of_either_image(self):
+        for namespace in DIGESTS:
+            for receipt in ("", "sha256:" + "c" * 64):
+                stub = PerImageStub()
+                stub.receipts = DIGESTS | {namespace: receipt}
+                with self.assertRaises(release_build.ReleaseBuildError) as error:
+                    self.produce(stub)
+                self.assertEqual(error.exception.stage, "manifest" if receipt else "docker_push")
+                causes, cause = [], error.exception.__context__
+                while cause is not None:
+                    causes.append(str(cause))
+                    cause = cause.__context__
+                self.assertIn("registry_digest_mismatch" if receipt else "push_receipt_invalid", causes)
+                self.assertFalse((self.parent / "release-output").exists())
 
     def test_both_images_are_built_pushed_and_pinned_by_the_digest_the_registry_reports(self):
         stub, image, raw, output = self.produce()

@@ -18,11 +18,28 @@
       - github_runner_base_dir == '/opt/gh-runner'
       - github_runner_user != 'root' and github_runner_user is not match('^gh-runner-slot[0-9]+$')
       - github_runner_jit_broker == 'issuer'
-      - github_runner_slots is integer and 1 <= github_runner_slots <= 5
-      - github_runner_release_slot == 0 or (github_runner_slots == 5 and 5 not in github_runner_retired_slots)
+      - github_runner_production_slot is integer and github_runner_production_slot in [0, 6]
+      - github_runner_slots is integer and 1 <= github_runner_slots <= (6 if github_runner_production_slot else 5)
+      - github_runner_release_slot == 0 or (github_runner_slots >= 5 and 5 not in github_runner_retired_slots)
+      - >-
+        github_runner_production_slot == 0 or
+        (github_runner_slot_isolation and github_runner_slots == 6 and github_runner_release_slot == 5
+         and 6 not in github_runner_retired_slots)
       - github_runner_release_slot != 0 or github_runner_slots < 5 or 5 in github_runner_retired_slots
     fail_msg: Slot isolation and dedicated release routing require the issuer broker. Slot 5 is reserved for releases.
-  when: github_runner_slot_isolation or github_runner_release_slot != 0
+  when: github_runner_slot_isolation or github_runner_release_slot != 0 or github_runner_production_slot != 0
+
+- name: Validate the dedicated production signer
+  ansible.builtin.assert:
+    that:
+      - github_runner_production_issuer_caller == 'netcup-runner-1-production'
+      - github_runner_production_issuer_caller not in [github_runner_issuer_caller, github_runner_release_issuer_caller]
+      - github_runner_production_issuer_key is string
+      - github_runner_production_issuer_key is match('^[A-Za-z0-9._~+/=-]{32,128}\Z')
+      - github_runner_production_issuer_key | list | unique | length >= 10
+      - github_runner_production_issuer_key not in [github_runner_issuer_key, github_runner_release_issuer_key]
+  no_log: true
+  when: github_runner_production_slot != 0
 
 - name: Refuse a release slot on the shared layout unless the exposure is acknowledged
   # Without isolation every job runs as the account that owns the shared key file, which then holds the release
@@ -41,12 +58,15 @@
     that:
       - >-
         (github_runner_labels.split(',') + (_slot_labels.get(item, '') | split(',') | reject('equalto', '') | list))
-        | sort == (['self-hosted'] + _github_runner_issuer_slot_labels[item].split(',')) | sort
+        | sort == (['self-hosted', 'netcup-production'] if item == 6 else
+        ['self-hosted'] + _github_runner_issuer_slot_labels[item].split(',')
+        + (['netcup-production'] if item == github_runner_release_slot and not github_runner_production_slot
+        else [])) | sort
     fail_msg: >-
       Slot {{ item }} must have the routing labels from the issuer layout. With slot isolation or a
       release slot set github_runner_labels to self-hosted; the other labels come from the layout.
   vars:
-    _slot_labels: "{{ github_runner_slot_extra_labels or _github_runner_issuer_slot_labels }}"
+    _slot_labels: "{{ github_runner_slot_extra_labels or (_github_runner_issuer_slot_labels | combine({6: 'netcup-production'} if github_runner_production_slot else ({5: 'netcup-deploy,netcup-production'} if github_runner_release_slot else {}))) }}"
   loop: "{{ range(1, github_runner_slots + 1) | reject('in', github_runner_retired_slots) | list }}"
   when: github_runner_slot_isolation or github_runner_release_slot != 0
 

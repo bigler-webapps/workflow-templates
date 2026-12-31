@@ -1,14 +1,45 @@
 ---
+# The issuer decides the labels. A release slot that waits idle would keep its old ones after the production split
+# changes. The record names the layout that slot was last restarted for and is written only after the restart, so an
+# interrupted apply restarts it again.
+- name: Read the layout the release slot was last started for
+  become: true
+  ansible.builtin.stat:
+    path: "{{ github_runner_base_dir }}/release-slot-merged"
+  register: _github_runner_merged_record
+
 - name: Start or reload active runner slots without waiting on the drain marker
   become: true
   ansible.builtin.systemd:
     name: "gh-runner@{{ item }}.service"
     enabled: true
     state: >-
-      {{ 'restarted' if (_runner_needs_update or _github_runner_unit.changed or _github_runner_issuer_config.changed)
+      {{ 'restarted' if (_runner_needs_update or _github_runner_unit.changed or _github_runner_issuer_config.changed
+         or (item == 6 and _production_unit.changed | default(false))
+         or (item == github_runner_release_slot and github_runner_jit_broker == 'issuer'
+             and _github_runner_merged_record.stat.exists != (github_runner_production_slot == 0)))
          else 'started' }}
     no_block: true
   loop: "{{ _github_runner_active_slots }}"
+
+- name: Record that the release slot carries the production label too
+  become: true
+  ansible.builtin.copy:
+    content: "netcup-deploy,netcup-production\n"
+    dest: "{{ github_runner_base_dir }}/release-slot-merged"
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - github_runner_jit_broker == 'issuer'
+    - github_runner_release_slot != 0 and github_runner_production_slot == 0
+
+- name: Drop that record while a production slot exists
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_base_dir }}/release-slot-merged"
+    state: absent
+  when: github_runner_production_slot != 0
 
 - name: Record that the slot services have been handled
   ansible.builtin.set_fact:

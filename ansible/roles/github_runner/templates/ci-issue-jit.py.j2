@@ -23,7 +23,7 @@ BASE_DIR = "{{ github_runner_base_dir }}"
 CONFIG_PATH = BASE_DIR + "/issuer.json"
 KEY_PATH = BASE_DIR + "/issuer.key"
 DOMAIN = b"wm-sec18-ci-jit-v1\n"
-NAME = re.compile(r"[A-Za-z0-9-]{1,60}-slot([1-5])\Z")
+NAME = re.compile(r"[A-Za-z0-9-]{1,60}-slot([1-{{ 6 if github_runner_production_slot | default(0) else 5 }}])\Z")
 ID = re.compile(r"[A-Za-z0-9._-]{1,80}\Z")
 MAX_RESPONSE_BYTES = 65536 + 512
 DEADLINE_SECONDS = 15.0
@@ -60,8 +60,18 @@ def load(slot):
 {% endif %}
     try:
 {% if github_runner_slot_isolation | default(false) %}
+{% if github_runner_production_slot | default(0) %}
+        if slot == 6:
+            caller = "{{ github_runner_production_issuer_caller }}"
+            with open("/etc/gh-runner-issuer/credentials/production-caller.key", encoding="ascii") as handle:
+                key = handle.read(256).removesuffix("\n")
+        else:
+            with open(f"{BASE_DIR}/issuer-keys/{slot}/key", encoding="ascii") as handle:
+                key = handle.read(256).removesuffix("\n")
+{% else %}
         with open(f"{BASE_DIR}/issuer-keys/{slot}/key", encoding="ascii") as handle:
             key = handle.read(256).removesuffix("\n")
+{% endif %}
 {% else %}
         # The legacy shared account has one file. Both callers are still registered separately.
         with open(KEY_PATH, encoding="ascii") as handle:

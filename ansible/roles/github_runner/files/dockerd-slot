@@ -9,8 +9,8 @@
 # detached namespace dockerd would run in the host namespace, where a slot user may not write the setting.
 #
 # Slot N (1-5) gets 10000+(N-1)*4000 .. +3999, below the host's own ephemeral range (32768-60999). Anything
-# else refuses to start, so the daemon never runs with an unintended range. The range also bounds the outbound
-# source ports of everything inside the slot's namespace, hence 4000 ports per slot.
+# outside this layout except production slot 6 (30000-32767) refuses to start.
+# The range also bounds outbound source ports inside each slot's namespace.
 #
 # This runs inside RootlessKit's user namespace, where the process is uid 0 and `id -un` says "root". The slot
 # is therefore taken from the host uid that namespace uid 0 maps to.
@@ -25,7 +25,7 @@ case "$uid" in
 esac
 user=$(getent passwd "$uid" | cut -d: -f1 || true)
 case "$user" in
-    gh-runner-slot[1-5]) slot=${user#gh-runner-slot} ;;
+    gh-runner-slot[1-6]) slot=${user#gh-runner-slot} ;;
     *)
         echo "dockerd-slot: not a runner slot account (host uid '$uid', name '$user')" >&2
         exit 1
@@ -34,5 +34,7 @@ esac
 
 first=$((10000 + (slot - 1) * 4000))
 last=$((first + 3999))
+# Leave the host ephemeral range and the five existing allocations unchanged.
+if [ "$slot" = 6 ]; then last=32767; fi
 echo "$first $last" > /proc/sys/net/ipv4/ip_local_port_range
 exec /usr/bin/dockerd "$@"
