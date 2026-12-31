@@ -27,6 +27,9 @@ tests:
   promtail-role:
     command: python -m pytest -q -p no:cacheprovider ansible/roles/promtail/tests
     cwd: .
+  loki-role:
+    command: python -m pytest -q -p no:cacheprovider ansible/roles/loki/tests
+    cwd: .
   staging-health:
     command: python -m pytest -q -p no:cacheprovider .github/scripts/test_staging_health_probe.py .github/scripts/test_staging_health_auth_smoke.py
     cwd: .

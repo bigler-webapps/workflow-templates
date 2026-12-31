@@ -1,5 +1,6 @@
-"""WM-INF-88: keep Loki memory bounded and WAL recovery explicit."""
+"""WM-INF-88: keep Loki memory bounded and WAL recovery explicit; refuse log deletion."""
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -13,19 +14,27 @@ COMPOSE_TEMPLATE = ROLE / "templates/docker-compose.yml.j2"
 TASKS_FILE = ROLE / "tasks/main.yml"
 
 
-def _render_config(**overrides):
+def _config_text(**overrides):
     variables = {**DEFAULTS, **overrides}
-    rendered = Environment().from_string(CONFIG_TEMPLATE.read_text(encoding="utf-8")).render(**variables)
-    return yaml.safe_load(rendered)
+    return Environment().from_string(CONFIG_TEMPLATE.read_text(encoding="utf-8")).render(**variables)
+
+
+def _render_config(**overrides):
+    return yaml.safe_load(_config_text(**overrides))
 
 
 def _render_compose(**overrides):
+    """Render the compose template with `lookup('template', ...)` and `hash` emulated as Ansible provides them."""
     variables = {
         **DEFAULTS,
         "ansible_tailscale0": {"ipv4": {"address": "100.64.0.1"}},
         **overrides,
     }
-    rendered = Environment().from_string(COMPOSE_TEMPLATE.read_text(encoding="utf-8")).render(**variables)
+    env = Environment()
+    templates = {CONFIG_TEMPLATE.name: _config_text(**overrides)}
+    env.globals["lookup"] = lambda _plugin, name: templates[name]
+    env.filters["hash"] = lambda value, algorithm: hashlib.new(algorithm, value.encode("utf-8")).hexdigest()
+    rendered = env.from_string(COMPOSE_TEMPLATE.read_text(encoding="utf-8")).render(**variables)
     return yaml.safe_load(rendered)
 
 
@@ -87,6 +96,24 @@ def test_config_retains_existing_keys_and_renders_wal_and_stream_limits():
         "replay_memory_ceiling": DEFAULTS["loki_wal_replay_memory_ceiling"],
         "flush_on_shutdown": True,
     }
+
+
+def test_config_refuses_deletion_and_keeps_retention():
+    config = _render_config()
+    assert config["limits_config"]["deletion_mode"] == "disabled"
+    assert config["limits_config"]["retention_period"] == f"{DEFAULTS['loki_retention_days']}d"
+    assert config["compactor"]["retention_enabled"] is True
+    assert config["compactor"]["delete_request_store"] == "filesystem"
+
+
+def test_config_change_changes_the_compose_label_so_up_recreates_loki():
+    def sha(**overrides):
+        return _render_compose(**overrides)["services"]["loki"]["labels"]["com.biglerconsult.loki.config-sha256"]
+
+    default = sha()
+    assert default == hashlib.sha256(_config_text().encode("utf-8")).hexdigest()
+    assert default == sha()
+    assert default != sha(loki_retention_days=14)
 
 
 def test_wal_discard_is_false_by_default_and_guarded_before_pull_and_up():

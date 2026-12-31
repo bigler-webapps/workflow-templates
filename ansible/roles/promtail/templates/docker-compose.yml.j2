@@ -12,7 +12,7 @@ services:
     image: grafana/promtail:{{ promtail_version }}
     container_name: promtail
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: {{ promtail_mem_limit }}
     command: -config.file=/etc/promtail/promtail.yml
     # The config file is a bind mount that the template module replaces atomically (new inode), and
     # `compose up -d` leaves a running container alone when only the mounted file changed: the container

@@ -4,6 +4,9 @@ promtail_version: "3.3.2"
 promtail_base_dir: /srv/promtail
 promtail_config_dir: /srv/promtail/config
 
+# Promtail container memory limit. Override per host.
+promtail_mem_limit: "128m"
+
 # Loki push URL. promtail_loki_host is set in group_vars/all.yml to the
 # staging host's Tailscale IP (derived from hostvars at play time).
 promtail_loki_port: 3100

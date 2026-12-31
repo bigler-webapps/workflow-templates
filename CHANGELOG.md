@@ -12,6 +12,15 @@ tag, not `@main`. The current stable tag is v2.26.0.
 
 ## [Unreleased]
 
+### Security
+
+- The `loki` role refuses delete requests (`deletion_mode: disabled`); retention is unchanged.
+  A config checksum label recreates Loki whenever the rendered config changes, so the next role run applies it.
+
+### Added
+
+- `promtail_mem_limit` sets the Promtail memory limit per host (default `128m`).
+
 ## [2.26.0] - 2026-12-31
 
 ### Security

@@ -18,6 +18,11 @@ services:
     environment:
       GOMEMLIMIT: "{{ loki_gomemlimit }}"
     command: -config.file=/etc/loki/loki.yml
+    # The config file is a bind mount that the template module replaces atomically (new inode), and
+    # `compose up -d` leaves a running container alone when only the mounted file changed. A checksum
+    # label of the rendered config makes any config change a compose change, so `up -d` recreates Loki.
+    labels:
+      com.biglerconsult.loki.config-sha256: "{{ lookup('ansible.builtin.template', 'loki-config.yml.j2') | hash('sha256') }}"
     volumes:
       - {{ loki_config_dir }}/loki.yml:/etc/loki/loki.yml:ro
       - {{ loki_data_dir }}:/loki
